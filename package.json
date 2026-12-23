@@ -1,0 +1,52 @@
+{
+  "name": "dsh-vscode-connector",
+  "version": "0.1.0",
+  "description": "DSH connector for vscode-agent-bridge: receives file and line references over Agent Bridge Protocol and inserts native chips into DSH composer.",
+  "license": "MIT",
+  "type": "module",
+  "author": "caorenmei",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/caorenmei/dsh-vscode-connector.git"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "upstream.js",
+    "lifecycle.js",
+    "bridge.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "PROTOCOL.md",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test tests/bridge.test.mjs tests/upstream.test.mjs tests/integration-chain.test.mjs tests/client.test.mjs tests/packages.test.mjs"
+  }
+}

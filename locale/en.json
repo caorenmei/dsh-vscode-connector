@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "VS Code connector",
+    "description": "Connects to vscode-agent-bridge over Agent Bridge Protocol and inserts file and line references as native chips into the DSH composer.",
+    "detail": "docs/DETAIL.md"
+  }
+}

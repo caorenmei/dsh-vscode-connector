@@ -1,0 +1,13 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M9 23.5V15.75C9 10.92 12.92 7 17.75 7H22" stroke="url(#agent-bridge-line)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M27 12.5V20.25C27 25.08 23.08 29 18.25 29H14" stroke="url(#agent-bridge-line)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="9" cy="25.25" r="3" fill="#4E7EF7"/>
+  <circle cx="27" cy="10.75" r="3" fill="#5CA7E8"/>
+  <path d="M16.75 18H19.25M18 16.75V19.25" stroke="#7F9BFF" stroke-width="1.6" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="agent-bridge-line" x1="9" y1="7" x2="27" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4E7EF7"/>
+      <stop offset="1" stop-color="#5CA7E8"/>
+    </linearGradient>
+  </defs>
+</svg>

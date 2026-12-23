@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "VS Code 连接器",
+    "description": "通过统一协议连接 vscode-agent-bridge，将文件和行号引用以原生引用 chip 形式插入 DSH 主对话输入框。",
+    "detail": "docs/DETAIL.md"
+  }
+}
