@@ -1,6 +1,7 @@
 import { ROUTES, createBridge } from './bridge.js';
 import { createLifecycle } from './lifecycle.js';
 import { createUpstreamClient, defaultAmbiguous, sanitizeReason } from './upstream.js';
+import { createSessionRootResolver } from './session-root.js';
 
 export const inject = ['webServer'];
 
@@ -40,7 +41,7 @@ export function apply(ctx, rawConfig = {}) {
     };
 
     try {
-      bridge = createBridge({});
+      bridge = createBridge({ resolveSessionRoot: createSessionRootResolver(ctx) });
       upstream = createUpstreamClient({
         discoveryDir,
         label: 'DSH',

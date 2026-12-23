@@ -69,7 +69,7 @@ github:caorenmei/dsh-vscode-connector#main
 **chip label 规则**：
 
 - `ref` / `clipboardText` 始终是完整路径提及（如 `@D:\repo\src\a.ts` 或 `@"D:\my repo\a.ts"`）。
-- chip 在输入框内显示的标签按接收订阅者的工作目录计算：工作目录内 → `src/app.ts`；家目录内 → `~/...`；其余 → 完整绝对路径。
+- chip 在输入框内显示的标签按接收会话**当前有效工作目录**计算（Host 通过 `workingDirectory` 服务读取会话 `workingDirectory` 投影值，因此 `@caorenmei/dsh-worktree-mode` 创建/进入的工作树会话会显示相对工作树根目录的路径，而不会带 `.agents/worktrees/...` 前缀；解析不可用或会话不在 live 列表时回退订阅者上报的工作目录）：有效工作目录内 → `src/app.ts`；不在有效工作目录内但在用户家目录内 → `~/...`；其余 → 完整绝对路径。
 - 行号以普通文本跟在 chip 后，如 `(line 12)` 或 `(lines 12-30)`。因为 DSH 原生引用 chip 没有行号字段。
 - 路径含双引号或控制字符等无法安全表达为提及的情况，不生成 `nativeReference`，退回反引号代码格式或普通文本；剪贴板格式始终是 OpenCode 标准 `@相对路径#L...`（由 VS Code 侧负责）。
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createBridge, ROUTES, PROTOCOL_VERSION, PROTOCOL_SPEC_URL } from '../bridge.js';
 import { PROTOCOL_VERSION as UP_VERSION, PROTOCOL_SPEC_URL as UP_URL } from '../upstream.js';
+import { createSessionRootResolver } from '../session-root.js';
 
 function startServer(bridge) {
   return new Promise((resolve) => {
@@ -693,4 +694,285 @@ test('subscriber disconnect mid-delivery settles ambiguous connection-lost witho
   assert.equal(result.ambiguous, true);
   assert.ok(firstMsg);
   assert.equal(secondSeen.length, 0);
+});
+
+test('chip label uses session effective workingDirectory (worktree) instead of immutable subscriber root', async (t) => {
+  const mainRoot = path.join(os.tmpdir(), 'dsh-vsc-wt-main-label');
+  const wtRoot = path.join(mainRoot, '.agents', 'worktrees', 'feat-label');
+  const insideWt = path.join(wtRoot, 'src', 'app.ts');
+  const homeOther = path.join(os.homedir(), 'dsh-vsc-wt-home-other.ts');
+
+  // Subscriber root is the OLD main repo cwd (simulating summary.cwd/header.cwd).
+  const bridge = createBridge({
+    ackTimeoutMs: 300,
+    totalTimeoutMs: 1000,
+    resolveSessionRoot: (sessionId) => (sessionId === 's-worktree' ? wtRoot : undefined)
+  });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+  const received = [];
+  const sub = await connectSubscriber(port, 's-worktree', mainRoot, async (m) => {
+    received.push(m);
+    await ack(port, m, true);
+  });
+  t.after(() => sub.close());
+  await sub.hello;
+  await waitFor(() => bridge.subscriberCount() === 1);
+
+  const mention = '@' + insideWt;
+  const r1 = await bridge.notify({
+    requestId: 'wt-label-1',
+    filePath: insideWt,
+    text: `${mention} (line 12)`,
+    nativeReference: { mention, label: 'app.ts', lineText: '(line 12)' }
+  });
+  assert.deepEqual(r1, { ok: true });
+  assert.equal(received.length, 1);
+  assert.equal(received[0].nativeReference.label, 'src/app.ts');
+  assert.equal(received[0].nativeReference.mention, mention, 'mention/ref stays full absolute path');
+  assert.equal(received[0].nativeReference.lineText, '(line 12)');
+  assert.equal(received[0].text, `${mention} (line 12)`);
+
+  // File outside worktree but inside home -> falls back to ~/ relative to home, not main repo.
+  const r2 = await bridge.notify({
+    requestId: 'wt-label-2',
+    filePath: homeOther,
+    text: '@' + homeOther,
+    nativeReference: { mention: '@' + homeOther, label: 'fallback.ts', lineText: '' }
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(received[1].nativeReference.label, '~/dsh-vsc-wt-home-other.ts');
+});
+
+test('per-session effective root resolution is cached per notify call only and separated per session', async (t) => {
+  const base = path.join(os.tmpdir(), 'dsh-vsc-wt-cache');
+  const wtA = path.join(base, 'wt-a');
+  const wtB = path.join(base, 'wt-b');
+  const subRootFallback = path.join(base, 'fallback-root');
+  let currentDir = wtA;
+  let resolverCalls = 0;
+
+  const bridge = createBridge({
+    ackTimeoutMs: 400,
+    totalTimeoutMs: 2000,
+    resolveSessionRoot: () => {
+      resolverCalls += 1;
+      return currentDir;
+    }
+  });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+
+  const labels1 = [];
+  const labels2 = [];
+  const sub1 = await connectSubscriber(port, 's-shared', subRootFallback, async (m) => {
+    labels1.push(m.nativeReference.label);
+    await ack(port, m, false, 'busy'); // non-ambiguous -> bridge tries next candidate
+  });
+  const sub2 = await connectSubscriber(port, 's-shared', path.join(base, 'other-tab-root'), async (m) => {
+    labels2.push(m.nativeReference.label);
+    await ack(port, m, true);
+  });
+  t.after(() => { sub1.close(); sub2.close(); });
+  const hello1 = await sub1.hello;
+  await sub2.hello;
+  await waitFor(() => bridge.subscriberCount() === 2);
+  // Ensure sub1 has strictly newer lastFocusedAt so it is tried first.
+  await delay(10);
+  await reportPresence(port, hello1.subscriberId);
+
+  const fileA = path.join(wtA, 'src', 'a.ts');
+  const r1 = await bridge.notify({
+    requestId: 'cache-round-1',
+    filePath: fileA,
+    text: '@' + fileA,
+    nativeReference: { mention: '@' + fileA, label: 'a.ts', lineText: '' }
+  });
+  assert.deepEqual(r1, { ok: true });
+  assert.deepEqual(labels1, ['src/a.ts']);
+  assert.deepEqual(labels2, ['src/a.ts'], 'two tabs of same session both label relative to session worktree');
+  assert.equal(resolverCalls, 1, 'resolver called once per sessionId within one notify despite 2 candidates');
+
+  // Switch session working directory -> next notify re-resolves immediately (no cross-notify cache).
+  currentDir = wtB;
+  const fileB = path.join(wtB, 'src', 'b.ts');
+  const r2 = await bridge.notify({
+    requestId: 'cache-round-2',
+    filePath: fileB,
+    text: '@' + fileB,
+    nativeReference: { mention: '@' + fileB, label: 'b.ts', lineText: '' }
+  });
+  assert.equal(r2.ok, true);
+  assert.deepEqual(labels1, ['src/a.ts', 'src/b.ts'], 'busy candidate retried and got fresh label for wtB');
+  assert.deepEqual(labels2, ['src/a.ts', 'src/b.ts']);
+  assert.equal(resolverCalls, 2);
+});
+
+test('bridge label resolver falls back cleanly on undefined/empty/throw and keeps non-worktree labels', async (t) => {
+  const mainRoot = path.join(os.tmpdir(), 'dsh-vsc-wt-fallback');
+  const insideMain = path.join(mainRoot, 'lib', 'x.ts');
+  const modes = ['undefined', 'empty', 'throw', 'nonstring'];
+  let mode = 'undefined';
+
+  const bridge = createBridge({
+    ackTimeoutMs: 300,
+    totalTimeoutMs: 1000,
+    resolveSessionRoot: () => {
+      if (mode === 'throw') throw new Error('boom');
+      if (mode === 'empty') return '';
+      if (mode === 'nonstring') return 123;
+      return undefined;
+    }
+  });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+  const labels = [];
+  const sub = await connectSubscriber(port, 's-fb', mainRoot, async (m) => {
+    labels.push(m.nativeReference.label);
+    await ack(port, m, true);
+  });
+  t.after(() => sub.close());
+  await sub.hello;
+  await waitFor(() => bridge.subscriberCount() === 1);
+
+  for (const [i, m] of modes.entries()) {
+    mode = m;
+    const r = await bridge.notify({
+      requestId: `fb-${i}`,
+      filePath: insideMain,
+      text: '@' + insideMain,
+      nativeReference: { mention: '@' + insideMain, label: 'x.ts', lineText: '' }
+    });
+    assert.equal(r.ok, true, `mode ${m}`);
+  }
+  assert.deepEqual(labels, ['lib/x.ts', 'lib/x.ts', 'lib/x.ts', 'lib/x.ts']);
+});
+
+test('createSessionRootResolver handles sessions/agents registries, workingDirectory and header fallbacks safely', async (t) => {
+  const mainRoot = path.join(os.tmpdir(), 'dsh-vsc-resolver-main');
+  const wtRoot = path.join(mainRoot, '.agents', 'worktrees', 'feat-x');
+  const wtOther = path.join(mainRoot, '.agents', 'worktrees', 'feat-y');
+
+  // Full happy path through real bridge + createSessionRootResolver composition (same as index.js).
+  const services = {
+    sessions: {
+      get(id) {
+        if (id === 's-live') return { id: 's-live', header: { cwd: mainRoot } };
+        return undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) {
+        return session.id === 's-live' ? wtRoot : undefined;
+      }
+    },
+    agents: {
+      get(id) {
+        if (id === 's-via-agent') return { session: { id: 's-via-agent', header: { cwd: mainRoot } } };
+        return undefined;
+      }
+    }
+  };
+  const fakeCtx = { get: (name) => services[name] };
+  const resolver = createSessionRootResolver(fakeCtx);
+
+  assert.equal(resolver('s-live'), wtRoot);
+  assert.equal(resolver('s-via-agent'), mainRoot, 'falls back to agents registry session (header cwd when wd.get empty)');
+  assert.equal(resolver('s-missing'), undefined);
+  assert.equal(resolver(''), undefined);
+  assert.equal(resolver(null), undefined);
+  assert.equal(resolver(42), undefined);
+  assert.equal(createSessionRootResolver({})('s-live'), undefined, 'ctx without get returns undefined');
+  assert.equal(createSessionRootResolver({ get() { throw new Error('no svc'); } })('s-live'), undefined);
+  assert.equal(createSessionRootResolver(undefined)('s-live'), undefined);
+
+  // workingDirectory missing -> header.cwd; workingDirectory.get throwing or empty -> header.cwd.
+  const headerSession = { id: 's-hdr', header: { cwd: mainRoot } };
+  const noWdResolver = createSessionRootResolver({
+    get(name) { return name === 'sessions' ? { get: () => headerSession } : undefined; }
+  });
+  assert.equal(noWdResolver('s-hdr'), mainRoot);
+  const throwWdResolver = createSessionRootResolver({
+    get(name) {
+      if (name === 'sessions') return { get: () => headerSession };
+      if (name === 'workingDirectory') return { get() { throw new Error('wd fail'); } };
+      return undefined;
+    }
+  });
+  assert.equal(throwWdResolver('s-hdr'), mainRoot);
+  const noHeaderResolver = createSessionRootResolver({
+    get(name) {
+      if (name === 'sessions') return { get: () => ({ id: 's-nh' }) };
+      if (name === 'workingDirectory') return { get: () => '' };
+      return undefined;
+    }
+  });
+  assert.equal(noHeaderResolver('s-nh'), undefined);
+
+  // Live bridge integration with resolver composition and two distinct sessions on separate tabs.
+  const servicesLive = {
+    sessions: {
+      get(id) {
+        if (id === 'sess-A') return { id: 'sess-A', header: { cwd: mainRoot } };
+        if (id === 'sess-B') return { id: 'sess-B', header: { cwd: mainRoot } };
+        return undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) {
+        return session.id === 'sess-A' ? wtRoot : wtOther;
+      }
+    }
+  };
+  const bridge = createBridge({
+    ackTimeoutMs: 300,
+    totalTimeoutMs: 1000,
+    resolveSessionRoot: createSessionRootResolver({ get: (name) => servicesLive[name] })
+  });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+  let labelA;
+  let labelB;
+  const subA = await connectSubscriber(port, 'sess-A', mainRoot, async (m) => {
+    labelA = m.nativeReference.label;
+    await ack(port, m, true);
+  });
+  t.after(() => subA.close());
+  await subA.hello;
+  await waitFor(() => bridge.subscriberCount() === 1);
+
+  const fa = path.join(wtRoot, 'a', 'f.ts');
+  const ra = await bridge.notify({
+    requestId: 'sess-a-label',
+    filePath: fa,
+    text: '@' + fa,
+    nativeReference: { mention: '@' + fa, label: 'f.ts', lineText: '' }
+  });
+  assert.equal(ra.ok, true);
+  assert.equal(labelA, 'a/f.ts');
+
+  // Attach session B, focus it, and confirm its label uses wtOther while sess-A untouched.
+  const subB = await connectSubscriber(port, 'sess-B', mainRoot, async (m) => {
+    labelB = m.nativeReference.label;
+    await ack(port, m, true);
+  });
+  t.after(() => subB.close());
+  await subB.hello;
+  await waitFor(() => bridge.subscriberCount() === 2);
+  await delay(10);
+  await reportPresence(port, (await subB.hello).subscriberId);
+
+  const fb = path.join(wtOther, 'b', 'g.ts');
+  const rb = await bridge.notify({
+    requestId: 'sess-b-label',
+    filePath: fb,
+    text: '@' + fb,
+    nativeReference: { mention: '@' + fb, label: 'g.ts', lineText: '' }
+  });
+  assert.equal(rb.ok, true);
+  assert.equal(labelB, 'b/g.ts');
 });

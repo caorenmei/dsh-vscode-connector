@@ -34,7 +34,7 @@ function expandFilesEntry(entry) {
 test('package.json manifest conforms to DSH bundle + client + git install rules', () => {
   const pkg = readJson('package.json');
   assert.equal(pkg.name, 'dsh-vscode-connector');
-  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.version, '0.1.1');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.author, 'caorenmei');
@@ -92,7 +92,7 @@ test('files entries all resolve and include every runtime module and metadata as
   const pkg = readJson('package.json');
   assert.ok(Array.isArray(pkg.files));
   for (const required of [
-    'index.js', 'upstream.js', 'lifecycle.js', 'bridge.js', 'client.js',
+    'index.js', 'session-root.js', 'upstream.js', 'lifecycle.js', 'bridge.js', 'client.js',
     'cordis.patch.yml', 'locale/*.json', 'docs', 'icon.svg',
     'PROTOCOL.md', 'README.md', 'README.en.md', 'LICENSE'
   ]) {
@@ -159,6 +159,7 @@ test('locales, detail document, and icon satisfy Plugin Manager metadata constra
 
 test('Host sources never write discovery files, open anonymous routes, or leak legacy endpoints', () => {
   const idx = readText('index.js');
+  assert.ok(idx.includes('createSessionRootResolver'), 'index.js wires session workingDirectory root resolver into bridge');
   for (const forbidden of ['~/.dsh', '.dsh/ide', 'writeFileSync', 'my-vscode-agent-bridge', "auth: 'anonymous'"]) {
     assert.ok(!idx.includes(forbidden), `index.js must not contain ${forbidden}`);
   }

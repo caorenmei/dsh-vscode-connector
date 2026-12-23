@@ -130,6 +130,9 @@ export function createBridge(options = {}) {
   const ackTimeoutMs = options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS;
   const totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const resolveSessionRoot = typeof options.resolveSessionRoot === 'function'
+    ? options.resolveSessionRoot
+    : undefined;
   const subscribers = new Map();
   const pending = new Map();
   const inFlightRequests = new Set();
@@ -304,6 +307,26 @@ export function createBridge(options = {}) {
     const budgetMs = optionsForCall.totalTimeoutMs ?? optionsForCall.timeoutMs ?? totalTimeoutMs;
     inFlightRequests.add(payload.requestId);
     let lastReason = 'no-subscriber';
+    // Per-notify cache only: never cache across deliveries so switching into or
+    // out of a worktree takes effect on the very next reference.
+    const effectiveRootCache = new Map();
+    const rootForCandidate = (candidate) => {
+      if (effectiveRootCache.has(candidate.sessionId)) {
+        return effectiveRootCache.get(candidate.sessionId);
+      }
+      let resolved;
+      if (resolveSessionRoot) {
+        try {
+          const value = resolveSessionRoot(candidate.sessionId);
+          if (typeof value === 'string' && value.length > 0) resolved = value;
+        } catch {
+          // Fall back to the subscriber's root below.
+        }
+      }
+      const effectiveRoot = resolved ?? candidate.root;
+      effectiveRootCache.set(candidate.sessionId, effectiveRoot);
+      return effectiveRoot;
+    };
     try {
       for (const candidate of candidates) {
         if (candidate.closed) continue;
@@ -320,7 +343,7 @@ export function createBridge(options = {}) {
         const candidateNative = nativeReference
           ? {
               ...nativeReference,
-              label: nativeLabelFor(candidate.root, payload.filePath, nativeReference.label)
+              label: nativeLabelFor(rootForCandidate(candidate), payload.filePath, nativeReference.label)
             }
           : undefined;
         const message = {
