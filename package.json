@@ -1,6 +1,6 @@
 {
   "name": "dsh-vscode-connector",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DSH connector for vscode-agent-bridge: receives file and line references over Agent Bridge Protocol and inserts native chips into DSH composer.",
   "license": "MIT",
   "type": "module",

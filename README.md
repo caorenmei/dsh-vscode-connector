@@ -70,7 +70,7 @@ github:caorenmei/dsh-vscode-connector#main
 
 - `ref` / `clipboardText` 始终是完整路径提及（如 `@D:\repo\src\a.ts` 或 `@"D:\my repo\a.ts"`）。
 - chip 在输入框内显示的标签按接收会话**当前有效工作目录**计算（Host 通过 `workingDirectory` 服务读取会话 `workingDirectory` 投影值，因此 `@caorenmei/dsh-worktree-mode` 创建/进入的工作树会话会显示相对工作树根目录的路径，而不会带 `.agents/worktrees/...` 前缀；解析不可用或会话不在 live 列表时回退订阅者上报的工作目录）：有效工作目录内 → `src/app.ts`；不在有效工作目录内但在用户家目录内 → `~/...`；其余 → 完整绝对路径。
-- 行号以普通文本跟在 chip 后，如 `(line 12)` 或 `(lines 12-30)`。因为 DSH 原生引用 chip 没有行号字段。
+- 行号以普通文本 `#L` 格式跟在 chip 后：chip 与行号之间**无空格**（chip 的自动尾随空格会被替换掉），行号末尾带一个空格，例如 chip 后紧贴显示 `#L20-24 `（单行紧贴显示 `#L12 `）。因为 DSH 原生引用 chip 没有行号字段。普通文本回退形如 `@D:\...\a.ts#L20-24`（路径与 `#L` 之间也无空格）。
 - 路径含双引号或控制字符等无法安全表达为提及的情况，不生成 `nativeReference`，退回反引号代码格式或普通文本；剪贴板格式始终是 OpenCode 标准 `@相对路径#L...`（由 VS Code 侧负责）。
 
 **多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。多个主对话输入框同时在线时，优先投递给最近上报焦点（`presence`）的订阅者，其次按最近活动时间和连接先后排序；若收到明确未写入的失败（如 `busy`），在剩余预算内尝试下一个候选输入框；若为歧义失败（如超时、断流、`partial-line-text`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。

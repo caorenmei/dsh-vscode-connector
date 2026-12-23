@@ -466,8 +466,8 @@ test('parses insert across tiny UTF-8 chunks, multi-line data, comments, and CRL
     lineStart: 12,
     lineEnd: 30,
     opencodeText: '@源文件😀.ts#L12-30',
-    text: '@D:\\仓库 目录\\源文件😀.ts (lines 12-30)',
-    nativeReference: { mention: '@"D:\\仓库 目录\\源文件😀.ts"', label: '源文件😀.ts', lineText: '(lines 12-30)' }
+    text: '@D:\\仓库 目录\\源文件😀.ts#L12-30',
+    nativeReference: { mention: '@"D:\\仓库 目录\\源文件😀.ts"', label: '源文件😀.ts', lineText: '#L12-30' }
   };
   const json = JSON.stringify(msg);
   // Multi-line data field + comment + CRLF: split JSON string in half into two data lines joined by \n

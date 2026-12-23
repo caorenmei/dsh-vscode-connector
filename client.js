@@ -153,13 +153,21 @@ window.__ModuleLoader__.load({
       // addReferences leaves the caret immediately after the inserted chip and
       // its automatic space. captureInsertion returns that live selection in
       // the detect-coordinate span insertText expects (a chip counts as one
-      // character there, not as its full clipboard text).
+      // character there, not as its full clipboard text). Replacing [start-1, end)
+      // swaps only that automatic 1-char space for lineText + ' ', so lineText
+      // sits flush against the chip with one trailing space and never touches
+      // the chip itself (which is at [start-2, start-1)).
       for (let attempt = 0; attempt < 4; attempt++) {
         const actions = connection.latest && connection.latest.inputActions;
         if (actions) {
           const span = actions.captureInsertion();
-          if (span && actions.insertText(reference.lineText + ' ', span)) {
-            return { inserted: true, ok: true };
+          if (span) {
+            const targetSpan = (span.start === span.end && Number.isInteger(span.start) && span.start >= 2)
+              ? { start: span.start - 1, end: span.end, draftRev: span.draftRev }
+              : { start: span.start, end: span.end, draftRev: span.draftRev };
+            if (actions.insertText(reference.lineText + ' ', targetSpan)) {
+              return { inserted: true, ok: true };
+            }
           }
         }
         await Promise.resolve();

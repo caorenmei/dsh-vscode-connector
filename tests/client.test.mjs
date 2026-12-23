@@ -395,6 +395,8 @@ test('EventSource opens on origin with encoded sessionId/root, hello triggers pr
 
 test('native chip insert passes exact reference object and lineText through captureInsertion span', async () => {
   const harness = createHarness();
+  // Detect coordinates: chip occupies [0,1), automatic space [1,2), caret at 2.
+  harness.state.captureSpan = { start: 2, end: 2, draftRev: 1 };
   harness.mountSubscriber();
   const source = harness.eventSources[0];
   const message = {
@@ -402,8 +404,8 @@ test('native chip insert passes exact reference object and lineText through capt
     deliveryId: 'del-chip-1',
     expiresAt: Date.now() + 5000,
     filePath: 'D:\\repo\\a.ts',
-    text: '@D:\\repo\\a.ts (line 4)',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '(line 4)' }
+    text: '@D:\\repo\\a.ts#L4',
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
   };
   source.emit('insert', message);
   await flush();
@@ -417,7 +419,8 @@ test('native chip insert passes exact reference object and lineText through capt
     clipboardText: '@D:\\repo\\a.ts'
   }]);
   assert.equal(harness.spies.insertText.length, 1);
-  assert.deepEqual(harness.spies.insertText[0], { text: '(line 4) ', span: { start: 1, end: 1, draftRev: 1 } });
+  assert.equal(harness.spies.insertText[0].text, '#L4 ');
+  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 1, end: 2, draftRev: 1 });
 
   const acks = ackCalls(harness);
   assert.equal(acks.length, 1);
@@ -426,6 +429,36 @@ test('native chip insert passes exact reference object and lineText through capt
   assert.equal(acks[0].init.credentials, 'same-origin');
   assert.equal(harness.spies.setDraft, 0);
   assert.equal(harness.spies.submit, 0);
+});
+
+test('lineText falls back to plain span insert without negative offsets when caret span is unexpected', async () => {
+  const harness = createHarness();
+  harness.state.captureSpan = { start: 1, end: 1, draftRev: 5 };
+  harness.mountSubscriber();
+  harness.eventSources[0].emit('insert', {
+    requestId: 'req-guard-1',
+    deliveryId: 'del-guard-1',
+    text: '@D:\\repo\\a.ts#L4',
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
+  });
+  await flush();
+  assert.equal(harness.spies.insertText.length, 1);
+  assert.equal(harness.spies.insertText[0].text, '#L4 ');
+  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 1, end: 1, draftRev: 5 });
+  assert.equal(harness.state.captureSpan.start, 1, 'original captureSpan object was not mutated');
+
+  const harness2 = createHarness();
+  harness2.state.captureSpan = { start: 5, end: 7, draftRev: 2 };
+  harness2.mountSubscriber();
+  harness2.eventSources[0].emit('insert', {
+    requestId: 'req-guard-2',
+    deliveryId: 'del-guard-2',
+    text: '@D:\\repo\\a.ts#L4',
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
+  });
+  await flush();
+  assert.equal(harness2.spies.insertText.length, 1);
+  assert.deepEqual(hostPlain(harness2.spies.insertText[0].span), { start: 5, end: 7, draftRev: 2 });
 });
 
 test('native chip with empty lineText succeeds without calling insertText', async () => {
@@ -452,14 +485,14 @@ test('native draft-changed (addReferences false) falls back to plain text append
   harness.eventSources[0].emit('insert', {
     requestId: 'req-fallback',
     deliveryId: 'del-fallback',
-    text: '@D:\\repo\\a.ts (line 2)',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '(line 2)' }
+    text: '@D:\\repo\\a.ts#L2',
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L2' }
   });
   await flush();
 
   assert.equal(harness.spies.addReferences.length, 1);
   assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, ' @D:\\repo\\a.ts (line 2) ');
+  assert.equal(harness.spies.insertText[0].text, ' @D:\\repo\\a.ts#L2 ');
   assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 14, end: 14, draftRev: 7 });
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-fallback', requestId: 'req-fallback', ok: true });
 });
@@ -493,7 +526,7 @@ test('busy phase refuses insertion without calling insertText or mutating draft'
     requestId: 'req-busy',
     deliveryId: 'del-busy',
     text: '@D:\\repo\\a.ts',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '(line 1)' }
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L1' }
   });
   await flush();
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-busy', requestId: 'req-busy', ok: false, reason: 'busy' });
@@ -507,19 +540,21 @@ test('partial-line-text failure acks ambiguous partial reason and NEVER runs pla
   const harness = createHarness();
   harness.state.addReferencesImpl = () => true;
   harness.state.insertTextImpl = () => false; // chip inserted, line text insert fails all 4 times
+  harness.state.captureSpan = { start: 2, end: 2, draftRev: 1 };
   harness.mountSubscriber();
   harness.eventSources[0].emit('insert', {
     requestId: 'req-partial',
     deliveryId: 'del-partial',
-    text: '@D:\\repo\\a.ts (line 4)',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '(line 4)' }
+    text: '@D:\\repo\\a.ts#L4',
+    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
   });
   await flush();
 
   assert.equal(harness.spies.addReferences.length, 1, 'chip inserted once');
   assert.equal(harness.spies.insertText.length, 4, 'line text retried 4 times');
   for (const call of harness.spies.insertText) {
-    assert.equal(call.text, '(line 4) ', 'only line text attempted, never full mention');
+    assert.equal(call.text, '#L4 ', 'only line text attempted, never full mention');
+    assert.deepEqual(hostPlain(call.span), { start: 1, end: 2, draftRev: 1 }, 'target span never drifts across retries');
   }
   assert.deepEqual(ackCalls(harness)[0].body, {
     deliveryId: 'del-partial', requestId: 'req-partial', ok: false, reason: 'partial-line-text'

@@ -247,8 +247,8 @@ test('native chip labels follow subscriber cwd, home, or absolute path with boun
     const result = await bridge.notify({
       requestId: `label-${index}`,
       filePath: item.filePath,
-      text: `@${item.filePath} (line 1)`,
-      nativeReference: { mention: `@${item.filePath}`, label: 'fallback.ts', lineText: '(line 1)' }
+      text: `@${item.filePath}#L1`,
+      nativeReference: { mention: `@${item.filePath}`, label: 'fallback.ts', lineText: '#L1' }
     });
     assert.deepEqual(result, { ok: true });
   }
@@ -256,7 +256,7 @@ test('native chip labels follow subscriber cwd, home, or absolute path with boun
   for (const [index, item] of cases.entries()) {
     assert.equal(received[index].nativeReference.label, item.label);
     assert.equal(received[index].nativeReference.mention, `@${item.filePath}`);
-    assert.equal(received[index].nativeReference.lineText, '(line 1)');
+    assert.equal(received[index].nativeReference.lineText, '#L1');
   }
 });
 
@@ -290,7 +290,7 @@ test('labels follow each receiving subscriber root on focus switch and SSE carri
     requestId: 'r-label-b',
     filePath: sharedFile,
     text: `@${sharedFile}`,
-    nativeReference: { mention: `@${sharedFile}`, label: 'note.md', lineText: '(line 3)' },
+    nativeReference: { mention: `@${sharedFile}`, label: 'note.md', lineText: '#L3' },
     expiresAt
   });
   assert.deepEqual(r1, { ok: true });
@@ -305,14 +305,14 @@ test('labels follow each receiving subscriber root on focus switch and SSE carri
     requestId: 'r-label-a',
     filePath: sharedFile,
     text: `@${sharedFile}`,
-    nativeReference: { mention: `@${sharedFile}`, label: 'note.md', lineText: '(line 3)' }
+    nativeReference: { mention: `@${sharedFile}`, label: 'note.md', lineText: '#L3' }
   });
   assert.deepEqual(r2, { ok: true });
   assert.equal(firstMessages.length, 1);
   assert.equal(firstMessages[0].expiresAt, undefined);
   assert.equal(firstMessages[0].nativeReference.label, '~/dsh-second-root/src/note.md');
   assert.equal(firstMessages[0].nativeReference.mention, `@${sharedFile}`);
-  assert.equal(firstMessages[0].nativeReference.lineText, '(line 3)');
+  assert.equal(firstMessages[0].nativeReference.lineText, '#L3');
   assert.equal(secondMessages.length, 1);
 });
 
@@ -724,15 +724,15 @@ test('chip label uses session effective workingDirectory (worktree) instead of i
   const r1 = await bridge.notify({
     requestId: 'wt-label-1',
     filePath: insideWt,
-    text: `${mention} (line 12)`,
-    nativeReference: { mention, label: 'app.ts', lineText: '(line 12)' }
+    text: `${mention}#L12`,
+    nativeReference: { mention, label: 'app.ts', lineText: '#L12' }
   });
   assert.deepEqual(r1, { ok: true });
   assert.equal(received.length, 1);
   assert.equal(received[0].nativeReference.label, 'src/app.ts');
   assert.equal(received[0].nativeReference.mention, mention, 'mention/ref stays full absolute path');
-  assert.equal(received[0].nativeReference.lineText, '(line 12)');
-  assert.equal(received[0].text, `${mention} (line 12)`);
+  assert.equal(received[0].nativeReference.lineText, '#L12');
+  assert.equal(received[0].text, `${mention}#L12`);
 
   // File outside worktree but inside home -> falls back to ~/ relative to home, not main repo.
   const r2 = await bridge.notify({

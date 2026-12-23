@@ -639,15 +639,15 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
     workspaceFolder: ROOT_A,
     lineStart: 12,
     lineEnd: 30,
-    text: `@${fileA} (lines 12-30)`,
+    text: `@${fileA}#L12-30`,
     opencodeText: '@src/app.ts#L12-30',
-    nativeReference: { mention: `@${fileA}`, label: 'app.ts', lineText: '(lines 12-30)' }
+    nativeReference: { mention: `@${fileA}`, label: 'app.ts', lineText: '#L12-30' }
   });
   assert.deepEqual(deliveryA, { delivered: true, reason: undefined, attempts: 1 });
   assert.equal(seenA.length, 1);
   assert.equal(seenA[0].nativeReference.label, 'src/app.ts');
   assert.equal(seenA[0].nativeReference.mention, `@${fileA}`);
-  assert.equal(seenA[0].nativeReference.lineText, '(lines 12-30)');
+  assert.equal(seenA[0].nativeReference.lineText, '#L12-30');
   assert.equal(typeof seenA[0].expiresAt, 'number');
   assert.equal(vscode.state.receivedAcks.length, 1);
   assert.deepEqual(vscode.state.receivedAcks[0].body, {
