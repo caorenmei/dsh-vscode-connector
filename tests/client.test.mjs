@@ -329,7 +329,7 @@ test('client.js is a classic script registering exact module id and factory expo
   const harness = createHarness({ applyNow: false });
   assert.equal(harness.entry.id, 'dsh-vscode-connector');
   assert.equal(typeof harness.entry.factory, 'function');
-  assert.deepEqual(hostPlain(harness.moduleExports.inject), ['slots', 'sessions', 'conversation']);
+  assert.deepEqual(hostPlain(harness.moduleExports.inject), ['slots', 'sessions']);
   assert.equal(typeof harness.moduleExports.apply, 'function');
   assert.deepEqual(harness.requiredIds, ['react']);
 });
@@ -393,111 +393,70 @@ test('EventSource opens on origin with encoded sessionId/root, hello triggers pr
   assert.equal(presenceCalls(harness).length, 3);
 });
 
-test('native chip insert passes exact reference object and lineText through captureInsertion span', async () => {
-  const harness = createHarness();
-  // Detect coordinates: chip occupies [0,1), automatic space [1,2), caret at 2.
-  harness.state.captureSpan = { start: 2, end: 2, draftRev: 1 };
-  harness.mountSubscriber();
-  const source = harness.eventSources[0];
-  const message = {
-    requestId: 'req-chip-1',
-    deliveryId: 'del-chip-1',
-    expiresAt: Date.now() + 5000,
-    filePath: 'D:\\repo\\a.ts',
-    text: '@D:\\repo\\a.ts#L4',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
-  };
-  source.emit('insert', message);
-  await flush();
+test('plain OpenCode text insert supports bare, single-line, multi-line, and spaced paths without chips', async () => {
+  const cases = [
+    '@src/a.ts',
+    '@src/a.ts#L12',
+    '@src/a.ts#L12-30',
+    '@my file.ts#L3-4'
+  ];
+  for (const [index, reference] of cases.entries()) {
+    const harness = createHarness();
+    harness.mountSubscriber();
+    harness.eventSources[0].emit('insert', {
+      requestId: `req-plain-${index}`,
+      deliveryId: `del-plain-${index}`,
+      expiresAt: Date.now() + 5000,
+      filePath: 'D:\\repo\\src\\a.ts',
+      text: reference,
+      opencodeText: '@different-field-should-not-be-read-by-client.ts',
+      nativeReference: { mention: '@D:\\repo\\src\\a.ts', label: 'a.ts', lineText: '#L99' }
+    });
+    await flush();
 
-  assert.equal(harness.spies.addReferences.length, 1);
-  assert.deepEqual(hostPlain(harness.spies.addReferences[0]), [{
-    source: 'reference',
-    ref: '@D:\\repo\\a.ts',
-    label: 'a.ts',
-    appearance: 'file',
-    clipboardText: '@D:\\repo\\a.ts'
-  }]);
-  assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, '#L4 ');
-  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 1, end: 2, draftRev: 1 });
+    assert.equal(harness.spies.insertText.length, 1, reference);
+    assert.equal(harness.spies.insertText[0].text, `${reference} `, reference);
+    assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 0, end: 0, draftRev: 1 });
+    assert.equal(harness.spies.addReferences.length, 0, 'never calls addReferences');
+    assert.equal(harness.spies.canInsertReferences, 0, 'never calls canInsertReferences');
+    assert.equal(harness.spies.captureInsertion, 0, 'never calls captureInsertion');
+    assert.equal(harness.spies.binding.length, 0, 'never resolves session native binding');
+    assert.equal(harness.spies.setDraft, 0);
+    assert.equal(harness.spies.submit, 0);
 
-  const acks = ackCalls(harness);
-  assert.equal(acks.length, 1);
-  assert.deepEqual(acks[0].body, { deliveryId: 'del-chip-1', requestId: 'req-chip-1', ok: true });
-  assert.equal('reason' in acks[0].body, false);
-  assert.equal(acks[0].init.credentials, 'same-origin');
-  assert.equal(harness.spies.setDraft, 0);
-  assert.equal(harness.spies.submit, 0);
+    const acks = ackCalls(harness);
+    assert.equal(acks.length, 1);
+    assert.deepEqual(acks[0].body, {
+      deliveryId: `del-plain-${index}`,
+      requestId: `req-plain-${index}`,
+      ok: true
+    });
+    assert.equal('reason' in acks[0].body, false);
+    assert.equal(acks[0].init.credentials, 'same-origin');
+  }
 });
 
-test('lineText falls back to plain span insert without negative offsets when caret span is unexpected', async () => {
+test('plain text insert prepends separator after non-whitespace draft and ignores nativeReference', async () => {
   const harness = createHarness();
-  harness.state.captureSpan = { start: 1, end: 1, draftRev: 5 };
-  harness.mountSubscriber();
-  harness.eventSources[0].emit('insert', {
-    requestId: 'req-guard-1',
-    deliveryId: 'del-guard-1',
-    text: '@D:\\repo\\a.ts#L4',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
-  });
-  await flush();
-  assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, '#L4 ');
-  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 1, end: 1, draftRev: 5 });
-  assert.equal(harness.state.captureSpan.start, 1, 'original captureSpan object was not mutated');
-
-  const harness2 = createHarness();
-  harness2.state.captureSpan = { start: 5, end: 7, draftRev: 2 };
-  harness2.mountSubscriber();
-  harness2.eventSources[0].emit('insert', {
-    requestId: 'req-guard-2',
-    deliveryId: 'del-guard-2',
-    text: '@D:\\repo\\a.ts#L4',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
-  });
-  await flush();
-  assert.equal(harness2.spies.insertText.length, 1);
-  assert.deepEqual(hostPlain(harness2.spies.insertText[0].span), { start: 5, end: 7, draftRev: 2 });
-});
-
-test('native chip with empty lineText succeeds without calling insertText', async () => {
-  const harness = createHarness();
-  harness.mountSubscriber();
-  harness.eventSources[0].emit('insert', {
-    requestId: 'req-noline',
-    deliveryId: 'del-noline',
-    text: '@D:\\repo\\a.ts',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '' }
-  });
-  await flush();
-  assert.equal(harness.spies.addReferences.length, 1);
-  assert.equal(harness.spies.insertText.length, 0);
-  assert.equal(ackCalls(harness)[0].body.ok, true);
-});
-
-test('native draft-changed (addReferences false) falls back to plain text appendReference with separator', async () => {
-  const harness = createHarness();
-  harness.state.addReferencesImpl = () => false;
   harness.mountSubscriber({
     input: { draft: 'existing draft', draftRev: 7, phase: 'plain' }
   });
   harness.eventSources[0].emit('insert', {
     requestId: 'req-fallback',
     deliveryId: 'del-fallback',
-    text: '@D:\\repo\\a.ts#L2',
+    text: '@src/a.ts#L2',
     nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L2' }
   });
   await flush();
 
-  assert.equal(harness.spies.addReferences.length, 1);
+  assert.equal(harness.spies.addReferences.length, 0);
   assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, ' @D:\\repo\\a.ts#L2 ');
+  assert.equal(harness.spies.insertText[0].text, ' @src/a.ts#L2 ');
   assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 14, end: 14, draftRev: 7 });
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-fallback', requestId: 'req-fallback', ok: true });
 });
 
-test('plain text fallback uses no extra separator when draft ends in whitespace, and retries CAS draftRev', async () => {
+test('plain text insert uses no extra separator when draft ends in whitespace, and retries CAS draftRev', async () => {
   const harness = createHarness();
   harness.state.insertTextImpl = () => {
     harness.state.attempts = (harness.state.attempts || 0) + 1;
@@ -509,11 +468,11 @@ test('plain text fallback uses no extra separator when draft ends in whitespace,
   harness.eventSources[0].emit('insert', {
     requestId: 'req-cas',
     deliveryId: 'del-cas',
-    text: '@D:\\repo\\b.ts'
+    text: '@src/b.ts'
   });
   await flush(300);
   assert.equal(harness.spies.insertText.length, 3);
-  assert.equal(harness.spies.insertText[0].text, '@D:\\repo\\b.ts ');
+  assert.equal(harness.spies.insertText[0].text, '@src/b.ts ');
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-cas', requestId: 'req-cas', ok: true });
 });
 
@@ -536,28 +495,33 @@ test('busy phase refuses insertion without calling insertText or mutating draft'
   assert.equal(harness.spies.submit, 0);
 });
 
-test('partial-line-text failure acks ambiguous partial reason and NEVER runs plain text fallback', async () => {
+test('exhausted draft-changed retries ack non-ambiguous draft-changed without chip calls or partial text', async () => {
   const harness = createHarness();
-  harness.state.addReferencesImpl = () => true;
-  harness.state.insertTextImpl = () => false; // chip inserted, line text insert fails all 4 times
-  harness.state.captureSpan = { start: 2, end: 2, draftRev: 1 };
-  harness.mountSubscriber();
+  harness.state.insertTextImpl = () => false; // CAS conflict on all 8 attempts -> never written
+  harness.mountSubscriber({
+    input: { draft: 'hello', draftRev: 3, phase: 'plain' }
+  });
   harness.eventSources[0].emit('insert', {
-    requestId: 'req-partial',
-    deliveryId: 'del-partial',
-    text: '@D:\\repo\\a.ts#L4',
+    requestId: 'req-cas-fail',
+    deliveryId: 'del-cas-fail',
+    text: '@src/a.ts#L4',
     nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
   });
-  await flush();
+  const deadline = Date.now() + 2000;
+  while (ackCalls(harness).length === 0 && Date.now() < deadline) {
+    await flush(20);
+  }
 
-  assert.equal(harness.spies.addReferences.length, 1, 'chip inserted once');
-  assert.equal(harness.spies.insertText.length, 4, 'line text retried 4 times');
+  assert.equal(ackCalls(harness).length, 1);
+  assert.equal(harness.spies.addReferences.length, 0);
+  assert.equal(harness.spies.captureInsertion, 0);
+  assert.equal(harness.spies.insertText.length, 8, 'draft insert retried 8 times');
   for (const call of harness.spies.insertText) {
-    assert.equal(call.text, '#L4 ', 'only line text attempted, never full mention');
-    assert.deepEqual(hostPlain(call.span), { start: 1, end: 2, draftRev: 1 }, 'target span never drifts across retries');
+    assert.equal(call.text, ' @src/a.ts#L4 ');
+    assert.deepEqual(hostPlain(call.span), { start: 5, end: 5, draftRev: 3 });
   }
   assert.deepEqual(ackCalls(harness)[0].body, {
-    deliveryId: 'del-partial', requestId: 'req-partial', ok: false, reason: 'partial-line-text'
+    deliveryId: 'del-cas-fail', requestId: 'req-cas-fail', ok: false, reason: 'draft-changed'
   });
   assert.equal(harness.spies.setDraft, 0);
   assert.equal(harness.spies.submit, 0);
@@ -583,12 +547,12 @@ test('duplicate requestId dedupes via processedRequests (acks ok without re-inse
   });
   await flush();
 
-  assert.equal(harness.spies.addReferences.length, 1, 'second identical requestId did not insert again');
+  assert.equal(harness.spies.insertText.length, 1, 'second identical requestId did not insert again');
   const acks = ackCalls(harness);
   assert.equal(acks.length, 2);
   assert.deepEqual(acks[1].body, { deliveryId: 'del-dup-2', requestId: 'req-dup', ok: true });
 
-  // Expired message with nativeReference -> ack expired, no insert.
+  // Expired message carrying nativeReference -> still ack expired, no insert and no chip.
   source.emit('insert', {
     requestId: 'req-expired-native',
     deliveryId: 'del-exp-n',
@@ -597,7 +561,7 @@ test('duplicate requestId dedupes via processedRequests (acks ok without re-inse
     nativeReference: { mention: '@D:\\repo\\c.ts', label: 'c.ts', lineText: '' }
   });
   await flush();
-  // Expired message without nativeReference -> still expired, no plain fallback insert.
+  // Expired message without nativeReference -> still expired, no insert.
   source.emit('insert', {
     requestId: 'req-expired-plain',
     deliveryId: 'del-exp-p',
@@ -606,8 +570,8 @@ test('duplicate requestId dedupes via processedRequests (acks ok without re-inse
   });
   await flush();
 
-  assert.equal(harness.spies.addReferences.length, 1);
-  assert.equal(harness.spies.insertText.length, 0);
+  assert.equal(harness.spies.addReferences.length, 0);
+  assert.equal(harness.spies.insertText.length, 1, 'expired messages never inserted');
   const lastTwoAcks = ackCalls(harness).slice(-2).map((c) => c.body);
   assert.deepEqual(lastTwoAcks, [
     { deliveryId: 'del-exp-n', requestId: 'req-expired-native', ok: false, reason: 'expired' },

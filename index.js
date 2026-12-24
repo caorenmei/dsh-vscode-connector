@@ -1,7 +1,6 @@
 import { ROUTES, createBridge } from './bridge.js';
 import { createLifecycle } from './lifecycle.js';
 import { createUpstreamClient, defaultAmbiguous, sanitizeReason } from './upstream.js';
-import { createSessionRootResolver } from './session-root.js';
 
 export const inject = ['webServer'];
 
@@ -41,30 +40,22 @@ export function apply(ctx, rawConfig = {}) {
     };
 
     try {
-      bridge = createBridge({ resolveSessionRoot: createSessionRootResolver(ctx) });
+      bridge = createBridge();
       upstream = createUpstreamClient({
         discoveryDir,
         label: 'DSH',
         agent: 'dsh',
         workspacePolicy: 'any',
         deliver: async (msg, ctxInfo = {}) => {
-          const native = msg?.nativeReference;
-          const nativeReference = native
-            && typeof native === 'object'
-            && typeof native.mention === 'string'
-            && typeof native.label === 'string'
-            && typeof native.lineText === 'string'
-            ? { mention: native.mention, label: native.label, lineText: native.lineText }
-            : undefined;
-          const text = typeof msg?.text === 'string' && msg.text.trim().length > 0
-            ? msg.text
-            : String(msg?.opencodeText || msg?.filePath || '');
+          const opencodeText = typeof msg?.opencodeText === 'string' ? msg.opencodeText : '';
+          if (opencodeText.trim().length === 0) {
+            return { ok: false, reason: 'refused', ambiguous: false };
+          }
           const payload = {
             requestId: msg?.requestId,
             filePath: msg?.filePath,
-            text,
-            ...(typeof msg?.expiresAt === 'number' ? { expiresAt: msg.expiresAt } : {}),
-            ...(nativeReference ? { nativeReference } : {})
+            text: opencodeText,
+            ...(typeof msg?.expiresAt === 'number' ? { expiresAt: msg.expiresAt } : {})
           };
           const remaining = (typeof msg?.expiresAt === 'number' ? msg.expiresAt : Date.now() + 2500) - Date.now();
           const result = await bridge.notify(payload, {

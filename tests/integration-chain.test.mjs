@@ -305,7 +305,7 @@ async function startFakeVscode(t) {
         relativePath: input.relativePath,
         workspaceFolder: input.workspaceFolder,
         ...(input.lineStart !== undefined ? { lineStart: input.lineStart, lineEnd: input.lineEnd } : {}),
-        opencodeText: input.opencodeText ?? `@${input.relativePath}`,
+        opencodeText: Object.hasOwn(input, 'opencodeText') ? input.opencodeText : `@${input.relativePath}`,
         text: input.text,
         ...(input.nativeReference ? { nativeReference: input.nativeReference } : {})
       };
@@ -597,7 +597,7 @@ test('createLifecycle unit semantics: count-driven start/stop, autoConnect:false
   })();
 });
 
-test('index.js manifest exports and real-HTTP chain: lifecycle, native label, focus routing, ack correlation', async (t) => {
+test('index.js manifest exports and real-HTTP chain: lifecycle, OpenCode text, focus routing, ack correlation', async (t) => {
   assert.deepEqual(indexModule.inject, ['webServer']);
   assert.equal(typeof indexModule.apply, 'function');
 
@@ -631,7 +631,7 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
   assert.deepEqual(vscode.state.connectBodies[0].capabilities, ['insert']);
   assert.equal(vscode.state.connectBodies[0].protocolVersion, 1);
 
-  // End-to-end happy path with nativeReference -> label recomputed for root A -> internal ack -> upstream /v1/ack.
+  // End-to-end happy path: Host maps opencodeText into internal text, drops nativeReference, acks correlate.
   const fileA = path.join(ROOT_A, 'src', 'app.ts');
   const deliveryA = await vscode.sendReference('dsh', {
     filePath: fileA,
@@ -645,9 +645,8 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
   });
   assert.deepEqual(deliveryA, { delivered: true, reason: undefined, attempts: 1 });
   assert.equal(seenA.length, 1);
-  assert.equal(seenA[0].nativeReference.label, 'src/app.ts');
-  assert.equal(seenA[0].nativeReference.mention, `@${fileA}`);
-  assert.equal(seenA[0].nativeReference.lineText, '#L12-30');
+  assert.equal(seenA[0].text, '@src/app.ts#L12-30');
+  assert.equal('nativeReference' in seenA[0], false);
   assert.equal(typeof seenA[0].expiresAt, 'number');
   assert.equal(vscode.state.receivedAcks.length, 1);
   assert.deepEqual(vscode.state.receivedAcks[0].body, {
@@ -658,7 +657,7 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
   assert.notEqual(seenA[0].deliveryId, vscode.state.sentInserts[0].deliveryId, 'bridge uses internal deliveryId and correlates back');
   assert.deepEqual(vscode.state.rejectedAcks, []);
 
-  // Focus routing to browser B: B posts presence -> B receives with label for root B.
+  // Focus routing to browser B: B posts presence -> B receives OpenCode text verbatim.
   const seenB = [];
   const browserB = await connectBrowser(host.origin, {
     sessionId: 'session-B',
@@ -677,18 +676,20 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
     filePath: fileB,
     relativePath: 'lib/b.ts',
     workspaceFolder: ROOT_B,
+    opencodeText: '@lib/b.ts#L4',
     text: `@${fileB}`,
     nativeReference: { mention: `@${fileB}`, label: 'b.ts', lineText: '' }
   });
   assert.equal(deliveryB.delivered, true);
   assert.equal(seenB.length, 1);
-  assert.equal(seenB[0].nativeReference.label, 'lib/b.ts');
+  assert.equal(seenB[0].text, '@lib/b.ts#L4');
+  assert.equal('nativeReference' in seenB[0], false);
   assert.equal(seenA.length, 1, 'browser A was not selected while B was focused');
 
   // Still only ONE upstream DSH session to VS Code despite two browser tabs:
   assert.equal(vscode.activeCount('dsh'), 1);
 
-  // Switch focus back to A: same file B now yields absolute label for A's root.
+  // Switch focus back to A: still uses opencodeText verbatim (never relative to session root).
   await browserA.presence();
   await delay(5);
   await browserA.presence();
@@ -696,12 +697,12 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
     filePath: fileB,
     relativePath: 'lib/b.ts',
     workspaceFolder: ROOT_B,
-    text: `@${fileB}`,
-    nativeReference: { mention: `@${fileB}`, label: 'b.ts', lineText: '' }
+    opencodeText: '@lib/b.ts#L5-8',
+    text: `@${fileB}#L5-8`
   });
   assert.equal(deliveryC.delivered, true);
   assert.equal(seenA.length, 2);
-  assert.equal(seenA[1].nativeReference.label, path.normalize(fileB));
+  assert.equal(seenA[1].text, '@lib/b.ts#L5-8');
   assert.equal(seenB.length, 1);
 
   // No cross-agent fallback: target 'opencode' has no candidates and never touches DSH.
@@ -717,7 +718,61 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, native label, fo
   assert.deepEqual(vscode.state.rejectedAcks, []);
 });
 
-test('index.js chain: non-ambiguous busy retries next browser internally; ambiguous partial-line-text and timeout stop', async (t) => {
+test('index.js chain: missing or blank opencodeText refuses non-ambiguously without delivery or text fallback', async (t) => {
+  const vscode = await startFakeVscode(t);
+  const host = await startDshHost(t, { discoveryDir: vscode.discoveryDir, autoConnect: true });
+
+  const browserSeen = [];
+  const browser = await connectBrowser(host.origin, {
+    sessionId: 'session-no-opencode',
+    root: ROOT_A,
+    onInsert: async (msg, sim) => {
+      browserSeen.push(msg);
+      await sim.postAck(msg, true);
+    }
+  });
+  t.after(() => browser.close());
+  await browser.presence();
+  await waitFor(() => vscode.activeCount('dsh') === 1, 2500, 'upstream connected');
+
+  const fileA = path.join(ROOT_A, 'src', 'a.ts');
+  const cases = [
+    { label: 'missing field on wire (JSON drops undefined)', opencodeText: undefined },
+    { label: 'empty string', opencodeText: '' },
+    { label: 'whitespace only', opencodeText: '   ' }
+  ];
+  for (const item of cases) {
+    const result = await vscode.sendReference('dsh', {
+      filePath: fileA,
+      relativePath: 'src/a.ts',
+      workspaceFolder: ROOT_A,
+      lineStart: 3,
+      lineEnd: 3,
+      opencodeText: item.opencodeText,
+      text: `@${fileA}#L3`,
+      nativeReference: { mention: `@${fileA}`, label: 'a.ts', lineText: '#L3' }
+    });
+    assert.deepEqual(result, { delivered: false, reason: 'refused', attempts: 1 }, item.label);
+  }
+
+  await delay(50);
+  assert.equal(browserSeen.length, 0, 'refused messages never reach browser subscribers');
+  assert.equal(vscode.state.receivedAcks.length, cases.length);
+  for (const ack of vscode.state.receivedAcks) {
+    assert.equal(typeof ack.body.deliveryId, 'string');
+    assert.equal(typeof ack.body.requestId, 'string');
+    assert.deepEqual(ack.body, {
+      deliveryId: ack.body.deliveryId,
+      requestId: ack.body.requestId,
+      ok: false,
+      reason: 'refused',
+      ambiguous: false
+    });
+  }
+  assert.deepEqual(vscode.state.rejectedAcks, []);
+});
+
+test('index.js chain: non-ambiguous busy retries next browser internally; ambiguous client-error and timeout stop', async (t) => {
   const vscode = await startFakeVscode(t);
   const host = await startDshHost(t, { discoveryDir: vscode.discoveryDir, autoConnect: true });
 
@@ -729,7 +784,7 @@ test('index.js chain: non-ambiguous busy retries next browser internally; ambigu
   async function runBehavior(behavior, msg, sim) {
     if (behavior === 'ok') await sim.postAck(msg, true);
     else if (behavior === 'busy') await sim.postAck(msg, false, 'busy');
-    else if (behavior === 'partial') await sim.postAck(msg, false, 'partial-line-text');
+    else if (behavior === 'unknown') await sim.postAck(msg, false, 'client-error');
     else if (behavior === 'silent') { /* do not ack */ }
   }
 
@@ -761,6 +816,7 @@ test('index.js chain: non-ambiguous busy retries next browser internally; ambigu
     filePath: fileB,
     relativePath: 'src/x.ts',
     workspaceFolder: ROOT_B,
+    opencodeText: '@src/x.ts#L2',
     text: `@${fileB}`,
     nativeReference: { mention: `@${fileB}`, label: 'x.ts', lineText: '' },
     deliveryTimeoutMs: 4000,
@@ -782,12 +838,12 @@ test('index.js chain: non-ambiguous busy retries next browser internally; ambigu
   });
   assert.notEqual(seenB[0].deliveryId, seenA[0].deliveryId, 'each internal candidate gets its own deliveryId');
 
-  // 2. Ambiguous partial-line-text from B stops loop: A is NOT tried; VS Code gets partial-line-text ambiguous:true.
-  behaviorB = 'partial';
+  // 2. Ambiguous client-error from B stops loop: A is NOT tried; VS Code gets client-error ambiguous:true.
+  behaviorB = 'unknown';
   seenA.length = 0;
   seenB.length = 0;
   const rPartial = await vscode.sendReference('dsh', payload);
-  assert.deepEqual(rPartial, { delivered: false, reason: 'partial-line-text', attempts: 1 });
+  assert.deepEqual(rPartial, { delivered: false, reason: 'client-error', attempts: 1 });
   assert.equal(seenB.length, 1);
   assert.equal(seenA.length, 0, 'A must not receive ambiguous-failure retry');
   const upstreamMsg2 = vscode.state.sentInserts.at(-1);
@@ -795,7 +851,7 @@ test('index.js chain: non-ambiguous busy retries next browser internally; ambigu
     deliveryId: upstreamMsg2.deliveryId,
     requestId: upstreamMsg2.requestId,
     ok: false,
-    reason: 'partial-line-text',
+    reason: 'client-error',
     ambiguous: true
   });
 

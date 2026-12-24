@@ -1,6 +1,6 @@
 # dsh-vscode-connector
 
-DeepSeek Harness（DSH）侧的 VS Code 文件/行号引用连接器。它作为客户端出站连接 VS Code 扩展暴露的本机桥接服务，把选中的文件与行号以 **DSH 原生文件引用 chip + 行号文本**的形式插入主对话输入框，只插入、不自动提交。
+DeepSeek Harness（DSH）侧的 VS Code 文件/行号引用连接器。它作为客户端出站连接 VS Code 扩展暴露的本机桥接服务，把选中的文件与行号以 **OpenCode 标准引用文本（`@相对路径#L...`）**的形式插入主对话输入框，只插入、不自动提交。
 
 本插件是三件套之一，三者通过统一的 Agent Bridge Protocol v1 协作：
 
@@ -8,7 +8,7 @@ DeepSeek Harness（DSH）侧的 VS Code 文件/行号引用连接器。它作为
 | --- | --- | --- |
 | `vscode-agent-bridge` | https://github.com/caorenmei/vscode-agent-bridge | VS Code 扩展：唯一开启本地 loopback HTTP 端口（协议服务端）与发现文件，面板选择目标并发送快捷键引用 |
 | `opencode-vscode-connector` | https://github.com/caorenmei/opencode-vscode-connector | OpenCode 连接器（TUI 输入框 + server 原生工具） |
-| `dsh-vscode-connector` | https://github.com/caorenmei/dsh-vscode-connector | **本仓库**：DSH 连接器（Host 出站客户端 + 浏览器原生 chip 插入） |
+| `dsh-vscode-connector` | https://github.com/caorenmei/dsh-vscode-connector | **本仓库**：DSH 连接器（Host 出站客户端 + 浏览器 OpenCode 格式文本插入） |
 
 - 纯 JavaScript（原生 ESM Host + classic script 浏览器端），**无需任何构建步骤**。
 - **零 npm 运行时依赖**（不声明 `dependencies`，也不需要 `npm install`）。
@@ -66,20 +66,18 @@ github:caorenmei/dsh-vscode-connector#main
 - **绿点（已连接/就绪）**：表示 `DSH` 目标的上游协议会话已就绪可用。本插件按需维持上游连接：Host 至少连上一个 VS Code 实例且当前有至少一个主对话输入框订阅在线时，上游 SSE 会话处于 `ready` 状态，圆点变绿。
 - **灰点（未就绪）**：表示当前没有可用的 DSH 上游会话（例如没有打开的主对话订阅、DSH 未连接、`autoConnect: false`、或扩展尚未发现 DSH）。此时按快捷键不会向 DSH 投递，由扩展按自身策略把 OpenCode 标准格式引用写入剪贴板。
 
-**chip label 规则**：
+**引用格式与失败语义**：
 
-- `ref` / `clipboardText` 始终是完整路径提及（如 `@D:\repo\src\a.ts` 或 `@"D:\my repo\a.ts"`）。
-- chip 在输入框内显示的标签按接收会话**当前有效工作目录**计算（Host 通过 `workingDirectory` 服务读取会话 `workingDirectory` 投影值，因此 `@caorenmei/dsh-worktree-mode` 创建/进入的工作树会话会显示相对工作树根目录的路径，而不会带 `.agents/worktrees/...` 前缀；解析不可用或会话不在 live 列表时回退订阅者上报的工作目录）：有效工作目录内 → `src/app.ts`；不在有效工作目录内但在用户家目录内 → `~/...`；其余 → 完整绝对路径。
-- 行号以普通文本 `#L` 格式跟在 chip 后：chip 与行号之间**无空格**（chip 的自动尾随空格会被替换掉），行号末尾带一个空格，例如 chip 后紧贴显示 `#L20-24 `（单行紧贴显示 `#L12 `）。因为 DSH 原生引用 chip 没有行号字段。普通文本回退形如 `@D:\...\a.ts#L20-24`（路径与 `#L` 之间也无空格）。
-- 路径含双引号或控制字符等无法安全表达为提及的情况，不生成 `nativeReference`，退回反引号代码格式或普通文本；剪贴板格式始终是 OpenCode 标准 `@相对路径#L...`（由 VS Code 侧负责）。
+- 输入框只插入 OpenCode 标准引用 `opencodeText`：无选区 `@src/a.ts`、单行 `@src/a.ts#L12`、多行 `@src/a.ts#L12-30`。**不创建 DSH 原生引用 chip**，也不使用 DSH 绝对路径 `text` 或 `nativeReference`。
+- 路径为相对 VS Code 所属工作区目录（`workspaceFolder`）的正斜杠 `/` 路径，含空格也不加引号；不按 DSH 会话的 `workingDirectory` 或 worktree 路径重算。剪贴板兜底也是同一 OpenCode 标准格式加尾随空格（由 VS Code 侧负责）。
+- 插入时原样写入 `opencodeText` 并在末尾追加一个空格；已有草稿非空且末尾不是空白字符时，在引用前额外补一个空格分隔。`opencodeText` 缺失或全为空白时不写入任何内容，回非歧义失败 `refused`。
 
-**多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。多个主对话输入框同时在线时，优先投递给最近上报焦点（`presence`）的订阅者，其次按最近活动时间和连接先后排序；若收到明确未写入的失败（如 `busy`），在剩余预算内尝试下一个候选输入框；若为歧义失败（如超时、断流、`partial-line-text`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。
+**多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。多个主对话输入框同时在线时，优先投递给最近上报焦点（`presence`）的订阅者，其次按最近活动时间和连接先后排序；若收到明确未写入的失败（如 `busy`、`stale-session`、`draft-changed`、`refused`），在剩余预算内尝试下一个候选输入框；若为歧义失败（如超时 `timeout`、断流 `connection-lost`、未知客户端异常 `client-error`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。
 
 ## 已知限制
 
-- DSH 原生引用没有行号字段，行号是普通文本后缀。
+- 插入的是 OpenCode 格式纯文本（不创建 DSH 原生引用 chip），相对路径以 VS Code 工作区目录为基准，不随 DSH worktree 目录变化。
 - 不支持 `file://` Electron 壳页面（依赖 DSH `webServer` 的 `auth: 'required'` Cookie 登录态与同源校验，需通过本机 HTTP 访问且浏览器已登录）。
-- 引用提及语法受 DSH 原生引用解析规则限制：含双引号或控制字符的路径无法作为 chip 插入，自动退回文本。
 - 同机运行多个 DSH Host 进程时，VS Code 会在多个 `agent: "dsh"` 上游会话间按协议规则选择；建议单 Host。
 - Host 仅在至少一个浏览器订阅在线时连接 VS Code。VS Code 窗口重载后自动按发现目录重连（退避约 1s..15s）；插件热重载后浏览器订阅会自动重连，个别异常情况下刷新 DSH 页面即可。
 

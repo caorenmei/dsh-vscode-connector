@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { PROTOCOL_SPEC_URL, PROTOCOL_VERSION, defaultAmbiguous } from './upstream.js';
 
@@ -14,19 +13,10 @@ export const ROUTES = {
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TEXT_LENGTH = 32 * 1024;
 const MAX_ID_LENGTH = 200;
-const MAX_NATIVE_LABEL_LENGTH = 4096;
 const DEFAULT_ACK_TIMEOUT_MS = 1500;
 const DEFAULT_TOTAL_TIMEOUT_MS = 2500;
 const DEFAULT_HEARTBEAT_MS = 15000;
 const REASON_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,199}$/;
-
-export const NATIVE_LIMITS = Object.freeze({
-  maxBodyBytes: MAX_BODY_BYTES,
-  maxTextLength: MAX_TEXT_LENGTH,
-  maxIdLength: MAX_ID_LENGTH,
-  maxNativeLabelLength: MAX_NATIVE_LABEL_LENGTH,
-  heartbeatMs: DEFAULT_HEARTBEAT_MS
-});
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -89,34 +79,6 @@ function validReasonToken(value) {
   return typeof value === 'string' && REASON_TOKEN_RE.test(value);
 }
 
-function relativeInside(root, filePath) {
-  if (typeof root !== 'string' || root.length === 0) return undefined;
-  const relative = path.relative(path.resolve(root), path.resolve(filePath));
-  if (!relative
-    || relative === '.'
-    || relative === '..'
-    || relative.startsWith(`..${path.sep}`)
-    || path.isAbsolute(relative)) {
-    return undefined;
-  }
-  return relative;
-}
-
-function nativeLabelFor(root, filePath, fallback) {
-  const inWorkingDirectory = relativeInside(root, filePath);
-  let label;
-  if (inWorkingDirectory !== undefined) {
-    label = inWorkingDirectory.split(path.sep).join('/');
-  } else {
-    const inHome = relativeInside(homedir(), filePath);
-    label = inHome !== undefined
-      ? `~/${inHome.split(path.sep).join('/')}`
-      : path.normalize(filePath);
-  }
-  if (label.length > MAX_NATIVE_LABEL_LENGTH || /[\r\n]/.test(label)) return fallback;
-  return label;
-}
-
 function sseFrame(event, data) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -130,9 +92,6 @@ export function createBridge(options = {}) {
   const ackTimeoutMs = options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS;
   const totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
-  const resolveSessionRoot = typeof options.resolveSessionRoot === 'function'
-    ? options.resolveSessionRoot
-    : undefined;
   const subscribers = new Map();
   const pending = new Map();
   const inFlightRequests = new Set();
@@ -265,26 +224,6 @@ export function createBridge(options = {}) {
       || payload.text.length > MAX_TEXT_LENGTH) {
       return { ok: false, reason: 'invalid', ambiguous: false };
     }
-    let nativeReference;
-    if (payload.nativeReference !== undefined) {
-      const candidate = payload.nativeReference;
-      if (!isRecord(candidate)
-        || !validIdentifier(candidate.mention, 4096)
-        || !candidate.mention.startsWith('@')
-        || /[\r\n]/.test(candidate.mention)
-        || !validIdentifier(candidate.label, MAX_NATIVE_LABEL_LENGTH)
-        || /[\r\n]/.test(candidate.label)
-        || typeof candidate.lineText !== 'string'
-        || candidate.lineText.length > 200
-        || /[\r\n]/.test(candidate.lineText)) {
-        return { ok: false, reason: 'invalid', ambiguous: false };
-      }
-      nativeReference = {
-        mention: candidate.mention,
-        label: candidate.label,
-        lineText: candidate.lineText
-      };
-    }
     if (typeof payload.expiresAt === 'number' && Date.now() >= payload.expiresAt) {
       return { ok: false, reason: 'expired', ambiguous: false };
     }
@@ -307,26 +246,6 @@ export function createBridge(options = {}) {
     const budgetMs = optionsForCall.totalTimeoutMs ?? optionsForCall.timeoutMs ?? totalTimeoutMs;
     inFlightRequests.add(payload.requestId);
     let lastReason = 'no-subscriber';
-    // Per-notify cache only: never cache across deliveries so switching into or
-    // out of a worktree takes effect on the very next reference.
-    const effectiveRootCache = new Map();
-    const rootForCandidate = (candidate) => {
-      if (effectiveRootCache.has(candidate.sessionId)) {
-        return effectiveRootCache.get(candidate.sessionId);
-      }
-      let resolved;
-      if (resolveSessionRoot) {
-        try {
-          const value = resolveSessionRoot(candidate.sessionId);
-          if (typeof value === 'string' && value.length > 0) resolved = value;
-        } catch {
-          // Fall back to the subscriber's root below.
-        }
-      }
-      const effectiveRoot = resolved ?? candidate.root;
-      effectiveRootCache.set(candidate.sessionId, effectiveRoot);
-      return effectiveRoot;
-    };
     try {
       for (const candidate of candidates) {
         if (candidate.closed) continue;
@@ -340,17 +259,10 @@ export function createBridge(options = {}) {
         if (remaining <= 0) {
           return { ok: false, reason: 'timeout', ambiguous: true };
         }
-        const candidateNative = nativeReference
-          ? {
-              ...nativeReference,
-              label: nativeLabelFor(rootForCandidate(candidate), payload.filePath, nativeReference.label)
-            }
-          : undefined;
         const message = {
           requestId: payload.requestId,
           filePath: payload.filePath,
           text: payload.text,
-          ...(candidateNative ? { nativeReference: candidateNative } : {}),
           ...(typeof payload.expiresAt === 'number' ? { expiresAt: payload.expiresAt } : {})
         };
         const outcome = await deliverTo(

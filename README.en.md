@@ -1,6 +1,6 @@
 # dsh-vscode-connector
 
-DSH connector for [`vscode-agent-bridge`](https://github.com/caorenmei/vscode-agent-bridge) that receives file and line references over Agent Bridge Protocol v1 (`protocolVersion: 1`) and inserts native file chips plus line-number text into the DSH main conversation composer. It inserts only and never calls `submit()`.
+DSH connector for [`vscode-agent-bridge`](https://github.com/caorenmei/vscode-agent-bridge) that receives file and line references over Agent Bridge Protocol v1 (`protocolVersion: 1`) and inserts OpenCode-format plain-text references (`@relative/path#L...`) into the DSH main conversation composer. It inserts only and never calls `submit()`.
 
 Part of the three-package suite alongside [`vscode-agent-bridge`](https://github.com/caorenmei/vscode-agent-bridge) (VS Code extension, the only process listening on a loopback port) and [`opencode-vscode-connector`](https://github.com/caorenmei/opencode-vscode-connector) (OpenCode connector).
 
@@ -31,9 +31,10 @@ Patch row id/name is `dsh-vscode-connector` (`cordis.patch.yml`):
 ## Behavior and limitations
 
 - Press `Ctrl+Alt+K` (`Cmd+Alt+K` on macOS) in VS Code with `DSH` selected in the extension panel. Green dot means a ready DSH upstream session is available; grey means not ready (clipboard fallback applies).
-- Chip `ref` keeps the full mention (`@D:\repo\src\a.ts` or `@"D:\my repo\a.ts"`); chip label is shown relative to the receiving session's **current effective working directory** (read on Host via the `workingDirectory` service/projection, so worktree sessions created by `dsh-worktree-mode` get worktree-relative labels without `.agents/worktrees/...` prefixes rather than the immutable session header `cwd`; falls back to subscriber `root` when unavailable), `~/` for home, or absolute otherwise. Line numbers follow as plain text such as `#L12-30` flush against the chip with no space before `#L` and one trailing space after it (the chip's automatic space is replaced; `<chip>#L20-24 `) because DSH native chips have no line-number field; plain-text fallback is `mention#L20-24` with no space before `#L`. Clipboard fallback is always OpenCode format `@rel/path#L...` (handled by VS Code).
-- Routing is `workspacePolicy: "any"` (no cwd filtering). With multiple DSH composers, the most recently focused subscriber wins; non-ambiguous nacks (`busy`, `stale-session`, etc.) may try the next candidate, while ambiguous failures (`timeout`, `connection-lost`, `partial-line-text`) stop immediately and never fall back across agents.
-- Requires HTTP-served DSH Web GUI with `auth: 'required'` session cookies (`file://` Electron shells are not supported). Paths with quotes or control characters fall back to plain/backtick text.
+- The composer receives only the upstream `opencodeText` verbatim (`@src/a.ts`, `@src/a.ts#L12`, or `@src/a.ts#L12-30`) plus one trailing space — never a native DSH file chip and never the DSH absolute-path `text` or `nativeReference`. A single leading space is added when a non-empty draft does not already end in whitespace. Paths are relative to the VS Code `workspaceFolder` with forward slashes (no quotes around spaces) and are not recomputed against the DSH session `workingDirectory` or worktree. Clipboard fallback is the same OpenCode format (`opencodeText + " "`, handled by VS Code).
+- If `opencodeText` is missing or blank, the reference is refused without writing anything (`reason: "refused"`, `ambiguous: false`), with no fallback to `text` or `filePath`.
+- Routing is `workspacePolicy: "any"` (no cwd filtering). With multiple DSH composers, the most recently focused subscriber wins; non-ambiguous nacks (`busy`, `stale-session`, `draft-changed`, `refused`, etc.) may try the next candidate, while ambiguous failures (`timeout`, `connection-lost`, `client-error`) stop immediately and never fall back across agents.
+- Requires HTTP-served DSH Web GUI with `auth: 'required'` session cookies (`file://` Electron shells are not supported). Inserted references are plain OpenCode-format text and do not create native file chips.
 
 ## Protocol
 

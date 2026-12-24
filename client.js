@@ -105,97 +105,11 @@ window.__ModuleLoader__.load({
       return { ok: false, reason: lastReason };
     }
 
-    async function insertNativeReference(connection, reference) {
-      const latest = connection.latest;
-      if (connection.closed || !latest || !latest.inputActions || !latest.input) {
-        return { inserted: false, reason: 'no-input' };
-      }
-      if (latest.input.phase !== 'plain') return { inserted: false, reason: 'busy' };
-      if (!sameRoot(latest.root, connection.root)) return { inserted: false, reason: 'stale-session' };
-
-      const ctx = connection.context;
-      const sessions = ctx && (ctx.sessions || (typeof ctx.get === 'function' ? ctx.get('sessions') : undefined));
-      const conversation = ctx && (ctx.conversation || (typeof ctx.get === 'function' ? ctx.get('conversation') : undefined));
-      let sessionInput;
-      try {
-        const binding = sessions && sessions.binding(connection.sessionId);
-        if (!binding) return { inserted: false, reason: 'no-native-input' };
-        sessionInput = conversation && conversation.input && conversation.input.for(binding.ctx);
-      } catch {
-        return { inserted: false, reason: 'no-native-input' };
-      }
-      if (!sessionInput || typeof sessionInput.addReferences !== 'function') {
-        return { inserted: false, reason: 'no-native-input' };
-      }
-      try {
-        if (typeof sessionInput.canInsertReferences === 'function' && !sessionInput.canInsertReferences()) {
-          return { inserted: false, reason: 'busy' };
-        }
-      } catch {
-        return { inserted: false, reason: 'no-native-input' };
-      }
-
-      let accepted = false;
-      try {
-        accepted = sessionInput.addReferences([{
-          source: 'reference',
-          ref: reference.mention,
-          label: reference.label,
-          appearance: 'file',
-          clipboardText: reference.mention
-        }]);
-      } catch {
-        return { inserted: false, reason: 'native-error' };
-      }
-      if (!accepted) return { inserted: false, reason: 'draft-changed' };
-      if (!reference.lineText) return { inserted: true, ok: true };
-
-      // addReferences leaves the caret immediately after the inserted chip and
-      // its automatic space. captureInsertion returns that live selection in
-      // the detect-coordinate span insertText expects (a chip counts as one
-      // character there, not as its full clipboard text). Replacing [start-1, end)
-      // swaps only that automatic 1-char space for lineText + ' ', so lineText
-      // sits flush against the chip with one trailing space and never touches
-      // the chip itself (which is at [start-2, start-1)).
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const actions = connection.latest && connection.latest.inputActions;
-        if (actions) {
-          const span = actions.captureInsertion();
-          if (span) {
-            const targetSpan = (span.start === span.end && Number.isInteger(span.start) && span.start >= 2)
-              ? { start: span.start - 1, end: span.end, draftRev: span.draftRev }
-              : { start: span.start, end: span.end, draftRev: span.draftRev };
-            if (actions.insertText(reference.lineText + ' ', targetSpan)) {
-              return { inserted: true, ok: true };
-            }
-          }
-        }
-        await Promise.resolve();
-      }
-      return { inserted: true, ok: false, reason: 'partial-line-text' };
-    }
-
     async function handleInsert(connection, message) {
       if (connection.closed) return;
       if (processedRequests.has(message.requestId)) {
         await acknowledge(message, true);
         return;
-      }
-      if (isExpired(message)) {
-        await acknowledge(message, false, 'expired');
-        return;
-      }
-      if (message.nativeReference) {
-        const nativeOutcome = await insertNativeReference(connection, message.nativeReference);
-        if (nativeOutcome.ok) {
-          rememberRequest(message.requestId);
-          await acknowledge(message, true);
-          return;
-        }
-        if (nativeOutcome.inserted) {
-          await acknowledge(message, false, nativeOutcome.reason);
-          return;
-        }
       }
       if (isExpired(message)) {
         await acknowledge(message, false, 'expired');
@@ -294,11 +208,10 @@ window.__ModuleLoader__.load({
       connect();
     }
 
-    function acquireConnection(sessionId, root, context) {
+    function acquireConnection(sessionId, root) {
       let connection = connections.get(sessionId);
       if (connection && sameRoot(connection.root, root)) {
         connection.refs += 1;
-        connection.context = context;
         return connection;
       }
       if (connection) closeConnection(connection);
@@ -311,7 +224,6 @@ window.__ModuleLoader__.load({
         retryTimer: undefined,
         retryDelay: 1000,
         subscriberId: '',
-        context,
         presenceHandlers: null,
         latest: null,
         queue: Promise.resolve()
@@ -331,7 +243,7 @@ window.__ModuleLoader__.load({
       for (const connection of [...connections.values()]) closeConnection(connection);
     }
 
-    function createSubscriber(context) {
+    function createSubscriber() {
       return function VSCodeConnectorSubscriber(props) {
         const sessionId = props.sessionId;
         const useInput = props.useInput;
@@ -348,7 +260,7 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           if (!root) return undefined;
-          const connection = acquireConnection(sessionId, root, context);
+          const connection = acquireConnection(sessionId, root);
           connectionRef.current = connection;
           connection.latest = latest;
           return () => {
@@ -362,7 +274,7 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      const Subscriber = createSubscriber(ctx);
+      const Subscriber = createSubscriber();
       ctx.slots.inject('conversation.session.header.actions', () =>
         ctx.slots.register({
           name: 'conversation.session.header.actions',
@@ -383,7 +295,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'conversation'],
+      inject: ['slots', 'sessions'],
       apply
     };
   }
