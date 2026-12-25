@@ -311,7 +311,7 @@ function presenceCalls(harness) {
 test('client.js is a classic script registering exact module id and factory exports', () => {
   new vm.Script(CLIENT_SOURCE, { filename: 'client.js' }); // classic script parse goal
   const harness = createHarness({ applyNow: false });
-  assert.equal(harness.entry.id, 'dsh-vscode-connector');
+  assert.equal(harness.entry.id, '@caorenmei/dsh-vscode-connector');
   assert.equal(typeof harness.entry.factory, 'function');
   assert.deepEqual(hostPlain(harness.moduleExports.inject), ['slots', 'sessions']);
   assert.equal(typeof harness.moduleExports.apply, 'function');

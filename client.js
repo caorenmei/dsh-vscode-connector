@@ -1,8 +1,8 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-vscode-connector',
+  id: '@caorenmei/dsh-vscode-connector',
   factory(require) {
     const React = require('react');
-    const MODULE_ID = 'dsh-vscode-connector';
+    const MODULE_ID = '@caorenmei/dsh-vscode-connector';
     const EVENT_PATH = '/dsh-vscode-connector/events';
     const ACK_PATH = '/dsh-vscode-connector/ack';
     const PRESENCE_PATH = '/dsh-vscode-connector/presence';

@@ -21,7 +21,7 @@ Requirements: `vscode-agent-bridge` extension enabled in VS Code; DSH matching `
 
 ## Configuration
 
-Patch row id/name is `dsh-vscode-connector` (`cordis.patch.yml`):
+Package name is `@caorenmei/dsh-vscode-connector`; patch row id is `dsh-vscode-connector` and `name` is `@caorenmei/dsh-vscode-connector` (`cordis.patch.yml`):
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Non-normative pointer: [`PROTOCOL.md`](./PROTOCOL.md). The Host registers `agent
 
 ## Migrating from `my-vscode-agent-bridge`
 
-Disable/remove the old `my-vscode-agent-bridge` bundle (or update `my-dsh-plugins` dependencies and patch row if installed through that pack) before installing `dsh-vscode-connector`, so two subscriber components never compete for the same composer.
+Disable/remove the old `my-vscode-agent-bridge` bundle (or update `my-dsh-plugins` dependencies and patch row if installed through that pack) before installing `@caorenmei/dsh-vscode-connector`, so two subscriber components never compete for the same composer.
 
 ## Test
 

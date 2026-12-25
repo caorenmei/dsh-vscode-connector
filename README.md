@@ -38,12 +38,12 @@ github:caorenmei/dsh-vscode-connector#main
 
 ## 配置
 
-本插件在 `cordis.patch.yml` 中插入的插件行 `id` 与 `name` 均为 `dsh-vscode-connector`。如需修改配置，可在更高优先级的 patch 中覆盖该行 `config`（注意覆盖会替换整份 `config`）：
+本插件包名为 `@caorenmei/dsh-vscode-connector`，在 `cordis.patch.yml` 中插入的插件行 `id` 为 `dsh-vscode-connector`、`name` 为 `@caorenmei/dsh-vscode-connector`。如需修改配置，可在更高优先级的 patch 中覆盖该行 `config`（注意覆盖会替换整份 `config`）：
 
 ```yaml
 - insert:
     - id: dsh-vscode-connector
-      name: dsh-vscode-connector
+      name: '@caorenmei/dsh-vscode-connector'
       config:
         autoConnect: true
         # discoveryDir: "C:\\custom\\discovery\\dir" # 可选
@@ -102,11 +102,11 @@ Host 与浏览器之间的内部通道（`GET /dsh-vscode-connector/events`、`P
 
 1. **单独安装过旧 Bundle**：在 DSH 插件页停用并移除 `my-vscode-agent-bridge`（旧 spec 形如 `github:caorenmei/vscode-opencode-bridge#main&path:/dsh-plugin`），再安装本 Bundle `github:caorenmei/dsh-vscode-connector#main`。
 2. **通过 `my-dsh-plugins` 合集安装**：需要同步修改合集仓库（不在本插件自动修改范围内）：
-   - 将合集 `package.json` 中 `"my-vscode-agent-bridge": "github:caorenmei/vscode-opencode-bridge#main&path:/dsh-plugin"` 依赖替换为 `"dsh-vscode-connector": "github:caorenmei/dsh-vscode-connector#main"`（并按合集 README 处理 `pnpm-workspace.yaml` 与 lockfile）；
-   - 将合集 `cordis.patch.yml` 中 `id: my-vscode-agent-bridge` / `name: my-vscode-agent-bridge` 的行改为 `id: dsh-vscode-connector` / `name: dsh-vscode-connector`；
+   - 将合集 `package.json` 中 `"my-vscode-agent-bridge": "github:caorenmei/vscode-opencode-bridge#main&path:/dsh-plugin"` 依赖替换为 `"@caorenmei/dsh-vscode-connector": "github:caorenmei/dsh-vscode-connector#main"`（并按合集 README 处理 `pnpm-workspace.yaml` 与 lockfile）；
+   - 将合集 `cordis.patch.yml` 中 `id: my-vscode-agent-bridge` / `name: my-vscode-agent-bridge` 的行改为 `id: dsh-vscode-connector` / `name: '@caorenmei/dsh-vscode-connector'`；
    - 更新后重新安装/重组合集，不要再单独挂载旧 `my-vscode-agent-bridge`。
 3. **新旧行为差异**：
-   - 新包名与插件行 id 统一为 `dsh-vscode-connector`；新增可选配置 `autoConnect`、`discoveryDir`。
+   - 包名为 `@caorenmei/dsh-vscode-connector`，插件行 id 为 `dsh-vscode-connector`；新增可选配置 `autoConnect`、`discoveryDir`。
    - 不再写入 `~/.dsh/ide/dsh-*.json` 描述文件，不再暴露 `/my-vscode-agent-bridge/notify` 或 `/health` 匿名 HTTP 路由（内部路由前缀改为 `/dsh-vscode-connector/` 且全部要求登录态）。
    - VS Code 端不再需要旧版连接 DSH 的 `dshClient` 逻辑；只需在 `vscode-agent-bridge` 面板选择 `DSH` 目标即可（圆点变绿后按快捷键）。
 

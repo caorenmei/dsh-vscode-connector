@@ -33,7 +33,7 @@ function expandFilesEntry(entry) {
 
 test('package.json manifest conforms to DSH bundle + client + git install rules', () => {
   const pkg = readJson('package.json');
-  assert.equal(pkg.name, 'dsh-vscode-connector');
+  assert.equal(pkg.name, '@caorenmei/dsh-vscode-connector');
   assert.equal(pkg.version, '0.1.2');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
@@ -110,7 +110,7 @@ test('files entries all resolve and include every runtime module and metadata as
 test('cordis.patch.yml inserts plugin row with matching package name and default autoConnect config', () => {
   const yml = readText('cordis.patch.yml');
   assert.match(yml, /id:\s*dsh-vscode-connector\b/);
-  assert.match(yml, /name:\s*dsh-vscode-connector\b/);
+  assert.match(yml, /name:\s*['"]?@caorenmei\/dsh-vscode-connector['"]?/);
   assert.match(yml, /autoConnect:\s*true/);
   assert.ok(!yml.includes('my-vscode-agent-bridge'));
 });
@@ -121,13 +121,13 @@ test('client.js is a pure classic script with route constants matching bridge.RO
   assert.doesNotMatch(src, /^\s*export\s/m);
   new vm.Script(src, { filename: 'client.js' });
   assert.ok(src.includes('window.__ModuleLoader__.load'));
-  assert.ok(src.includes("id: 'dsh-vscode-connector'"));
+  assert.ok(src.includes("id: '@caorenmei/dsh-vscode-connector'"));
 
   const extract = (name) => src.match(new RegExp(`const\\s+${name}\\s*=\\s*'([^']+)'`))?.[1];
   assert.equal(extract('EVENT_PATH'), ROUTES.events);
   assert.equal(extract('ACK_PATH'), ROUTES.ack);
   assert.equal(extract('PRESENCE_PATH'), ROUTES.presence);
-  assert.equal(extract('MODULE_ID'), 'dsh-vscode-connector');
+  assert.equal(extract('MODULE_ID'), '@caorenmei/dsh-vscode-connector');
   for (const routePath of Object.values(ROUTES)) {
     assert.ok(src.includes(`'${routePath}'`), `route literal ${routePath} present verbatim`);
   }
