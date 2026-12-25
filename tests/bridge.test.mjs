@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { createBridge, ROUTES, PROTOCOL_VERSION, PROTOCOL_SPEC_URL } from '../bridge.js';
 import { PROTOCOL_VERSION as UP_VERSION, PROTOCOL_SPEC_URL as UP_URL } from '../upstream.js';
+import { createSessionRootResolver } from '../session-root.js';
 
 function startServer(bridge) {
   return new Promise((resolve) => {
@@ -360,6 +361,102 @@ test('subscriber query validation, presence validation, and candidate focus orde
   assert.deepEqual(seen, ['second', 'first', 'second']);
 });
 
+test('empty subscriber root is allowed over SSE while non-absolute non-empty root is rejected', async (t) => {
+  const bridge = createBridge({ ackTimeoutMs: 100, totalTimeoutMs: 300 });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+
+  const seen = [];
+  const emptyRootSub = await connectSubscriber(port, 's-empty-root', '', async (m) => {
+    seen.push(m);
+    await ack(port, m, true);
+  });
+  t.after(() => emptyRootSub.close());
+  await emptyRootSub.hello;
+  await waitFor(() => bridge.subscriberCount() === 1);
+
+  assert.deepEqual(await bridge.notify({ requestId: 'r-empty-root', filePath: 'D:/x/a.ts', text: '@a.ts' }), { ok: true });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].text, '@a.ts');
+});
+
+test('back-to-back same-millisecond presence reports strictly prefer the last reporter (lastFocusSeq)', async (t) => {
+  const bridge = createBridge({ ackTimeoutMs: 100, totalTimeoutMs: 300 });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+
+  const seen = [];
+  const a = await connectSubscriber(port, 's-fa', 'D:/a', async (m) => { seen.push('a'); await ack(port, m, true); });
+  const b = await connectSubscriber(port, 's-fb', 'D:/b', async (m) => { seen.push('b'); await ack(port, m, true); });
+  t.after(() => { a.close(); b.close(); });
+  const ah = await a.hello;
+  const bh = await b.hello;
+  await waitFor(() => bridge.subscriberCount() === 2);
+
+  // Direct synchronous calls: guaranteed zero sleep between reports (same ms in practice).
+  for (let round = 0; round < 5; round++) {
+    bridge.acceptPresence({ subscriberId: ah.subscriberId });
+    bridge.acceptPresence({ subscriberId: bh.subscriberId });
+    assert.deepEqual(await bridge.notify({ requestId: `r-b-${round}`, filePath: 'D:/x.ts', text: '@x' }), { ok: true });
+    bridge.acceptPresence({ subscriberId: bh.subscriberId });
+    bridge.acceptPresence({ subscriberId: ah.subscriberId });
+    assert.deepEqual(await bridge.notify({ requestId: `r-a-${round}`, filePath: 'D:/x.ts', text: '@x' }), { ok: true });
+  }
+  assert.deepEqual(seen, ['b', 'a', 'b', 'a', 'b', 'a', 'b', 'a', 'b', 'a']);
+});
+
+test('textForCandidate computes per-candidate text on internal retries and falls back safely', async (t) => {
+  const bridge = createBridge({ ackTimeoutMs: 200, totalTimeoutMs: 600 });
+  const server = await startServer(bridge);
+  t.after(async () => { bridge.dispose(); await closeServer(server); });
+  const port = server.address().port;
+
+  const textsA = [];
+  const textsB = [];
+  let busyA = true;
+  const a = await connectSubscriber(port, 's-ta', 'D:/a', async (m) => {
+    textsA.push(m.text);
+    await ack(port, m, !busyA, busyA ? 'busy' : undefined);
+  });
+  const b = await connectSubscriber(port, 's-tb', 'D:/b', async (m) => {
+    textsB.push(m.text);
+    await ack(port, m, true);
+  });
+  t.after(() => { a.close(); b.close(); });
+  const ah = await a.hello;
+  const bh = await b.hello;
+  await waitFor(() => bridge.subscriberCount() === 2);
+  bridge.acceptPresence({ subscriberId: ah.subscriberId }); // prefer A first
+
+  const textForCandidate = (candidate) => (candidate.sessionId === 's-ta' ? '@rel/a.ts#L1' : '@D:\\full\\b.ts#L2');
+  assert.deepEqual(
+    await bridge.notify({ requestId: 'tpc-1', filePath: 'D:/x/a.ts', text: '@fallback#L9' }, { textForCandidate }),
+    { ok: true }
+  );
+  assert.deepEqual(textsA, ['@rel/a.ts#L1'], 'candidate A got text computed for A');
+  assert.deepEqual(textsB, ['@D:\\full\\b.ts#L2'], 'candidate B got its own recomputed text after A busy');
+
+  // B now preferred; callback throwing -> falls back to validated payload.text.
+  bridge.acceptPresence({ subscriberId: bh.subscriberId });
+  assert.deepEqual(
+    await bridge.notify(
+      { requestId: 'tpc-throw', filePath: 'D:/x/a.ts', text: '@payload-fallback' },
+      { textForCandidate: () => { throw new Error('callback boom'); } }
+    ),
+    { ok: true }
+  );
+  assert.equal(textsB.at(-1), '@payload-fallback');
+
+  // Blank callback result -> falls back to payload.text.
+  assert.deepEqual(
+    await bridge.notify({ requestId: 'tpc-blank', filePath: 'D:/x/a.ts', text: '@payload-fallback' }, { textForCandidate: () => '   ' }),
+    { ok: true }
+  );
+  assert.equal(textsB.at(-1), '@payload-fallback');
+});
+
 test('internal ack validation: bad ack does not settle pending, unknown delivery 404, valid ack 200', async (t) => {
   const bridge = createBridge({ ackTimeoutMs: 500, totalTimeoutMs: 800 });
   const server = await startServer(bridge);
@@ -687,4 +784,55 @@ test('subscriber disconnect mid-delivery settles ambiguous connection-lost witho
   assert.equal(result.ambiguous, true);
   assert.ok(firstMsg);
   assert.equal(secondSeen.length, 0);
+});
+
+test('createSessionRootResolver prefers workingDirectory, falls back to header.cwd and agents registry safely', () => {
+  const mainRoot = path.resolve('/tmp/dsh-ws-main');
+  const wtRoot = path.join(mainRoot, '.agents', 'worktrees', 'feat');
+  const services = {
+    sessions: {
+      get(id) {
+        if (id === 's-live') return { id: 's-live', header: { cwd: mainRoot } };
+        if (id === 's-hdr-only') return { id: 's-hdr-only', header: { cwd: mainRoot } };
+        if (id === 's-no-hdr') return { id: 's-no-hdr', header: {} };
+        return undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) {
+        if (session.id === 's-live') return wtRoot;
+        if (session.id === 's-throw-wd') throw new Error('wd failed');
+        return '';
+      }
+    },
+    agents: {
+      get(id) {
+        if (id === 's-via-agent') return { session: { id: 's-via-agent', header: { cwd: mainRoot } } };
+        return undefined;
+      }
+    }
+  };
+  const resolver = createSessionRootResolver({ get: (name) => services[name] });
+
+  assert.equal(resolver('s-live'), wtRoot, 'workingDirectory overrides immutable header.cwd');
+  assert.equal(resolver('s-via-agent'), mainRoot, 'agents registry fallback uses header.cwd when wd empty');
+  assert.equal(resolver('s-hdr-only'), mainRoot, 'empty workingDirectory falls back to header.cwd');
+  assert.equal(resolver('s-no-hdr'), undefined);
+  assert.equal(resolver('s-missing'), undefined);
+  assert.equal(resolver(''), undefined);
+  assert.equal(resolver(null), undefined);
+  assert.equal(resolver(42), undefined);
+  assert.equal(createSessionRootResolver({})('s-live'), undefined, 'ctx without get returns undefined');
+  assert.equal(createSessionRootResolver({ get() { throw new Error('no svc'); } })('s-live'), undefined);
+  assert.equal(createSessionRootResolver(undefined)('s-live'), undefined);
+
+  // workingDirectory.get throwing still falls back to header.cwd via safeInvoke.
+  const throwWdResolver = createSessionRootResolver({
+    get(name) {
+      if (name === 'sessions') return { get: () => ({ id: 's-throw-wd', header: { cwd: mainRoot } }) };
+      if (name === 'workingDirectory') return { get() { throw new Error('boom'); } };
+      return undefined;
+    }
+  });
+  assert.equal(throwWdResolver('s-throw-wd'), mainRoot);
 });

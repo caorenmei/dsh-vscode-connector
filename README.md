@@ -66,17 +66,19 @@ github:caorenmei/dsh-vscode-connector#main
 - **绿点（已连接/就绪）**：表示 `DSH` 目标的上游协议会话已就绪可用。本插件按需维持上游连接：Host 至少连上一个 VS Code 实例且当前有至少一个主对话输入框订阅在线时，上游 SSE 会话处于 `ready` 状态，圆点变绿。
 - **灰点（未就绪）**：表示当前没有可用的 DSH 上游会话（例如没有打开的主对话订阅、DSH 未连接、`autoConnect: false`、或扩展尚未发现 DSH）。此时按快捷键不会向 DSH 投递，由扩展按自身策略把 OpenCode 标准格式引用写入剪贴板。
 
-**引用格式与失败语义**：
+**引用格式与失败语义（只插入纯字符串，不使用任何 chip / 引用节点接口）**：
 
-- 输入框只插入 OpenCode 标准引用 `opencodeText`：无选区 `@src/a.ts`、单行 `@src/a.ts#L12`、多行 `@src/a.ts#L12-30`。**不创建 DSH 原生引用 chip**，也不使用 DSH 绝对路径 `text` 或 `nativeReference`。
-- 路径为相对 VS Code 所属工作区目录（`workspaceFolder`）的正斜杠 `/` 路径，含空格也不加引号；不按 DSH 会话的 `workingDirectory` 或 worktree 路径重算。剪贴板兜底也是同一 OpenCode 标准格式加尾随空格（由 VS Code 侧负责）。
-- 插入时原样写入 `opencodeText` 并在末尾追加一个空格；已有草稿非空且末尾不是空白字符时，在引用前额外补一个空格分隔。`opencodeText` 缺失或全为空白时不写入任何内容，回非歧义失败 `refused`。
+- **同工作区 → OpenCode 相对路径字符串**：当接收会话的有效工作目录与 VS Code 工作区目录（`workspaceFolder`）一致时，插入上游 `opencodeText` 原样字符串：无选区 `@src/a.ts`、单行 `@src/a.ts#L12`、多行 `@src/a.ts#L12-30`。
+- **跨工作区 → 完整路径字符串**：两者不一致时（包括会话目录是 VS Code 工作区的子目录、会话在 worktree 而 VS Code 在主仓、或会话工作目录无法确定），插入 `` `@完整路径` `` 加同样的行号后缀，例如 `@D:\repo\src\a.ts#L12-30`。含空格也不加引号，只写普通字符。
+- **会话有效工作目录与相等判定**：Host 通过 `workingDirectory` 服务读取会话提交后的有效工作目录（支持 worktree 移动，优先于不变的 `header.cwd` 和浏览器上报的初始 `root`）。比较前统一 `\`→`/`、转小写、去末尾多余 `/`，要求与 `workspaceFolder` **完全相等**（不是目录包含）。
+- **插入位置与空格**：只调用 `inputActions.insertText` 写字符串，用 `captureInsertion()` 返回的实时坐标与 `draftRev` 做版本保护。插入位置不在文档开头（`span.start > 0`）时补一个前置空格避免粘连，引用后固定补一个尾随空格。输入框处于 `claimed`（命令参数输入）时也允许插入，仅提交冻结阶段（`adjudicating`/`submitting`/`sending`）回 `busy`。
+- `opencodeText` 缺失或全为空白时不写入任何内容，回非歧义失败 `refused`（不直接拿 `text` 顶替）。剪贴板兜底由 VS Code 扩展负责（始终是 `@相对路径#L...` 加尾随空格）。
 
-**多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。多个主对话输入框同时在线时，优先投递给最近上报焦点（`presence`）的订阅者，其次按最近活动时间和连接先后排序；若收到明确未写入的失败（如 `busy`、`stale-session`、`draft-changed`、`refused`），在剩余预算内尝试下一个候选输入框；若为歧义失败（如超时 `timeout`、断流 `connection-lost`、未知客户端异常 `client-error`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。
+**多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。同一 Host 内多个会话/窗口同时在线时，优先投递给最近上报 `presence` 的订阅者（Host 按单调序号记录上报先后，同毫秒也保证最后上报者第一）；浏览器在主视图会话挂载/切换、窗口聚焦、页面可见、页面内点击或聚焦输入时上报主视图会话的 `presence`，且即使会话没有初始 `cwd` 也会正常订阅。若收到明确未写入的非歧义失败（如 `busy`、`draft-changed`、`refused`），在剩余预算内尝试下一个候选输入框（并按下一个会话的工作区重新计算字符串）；若为歧义失败（如 `timeout`、`connection-lost`、`client-error`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。
 
 ## 已知限制
 
-- 插入的是 OpenCode 格式纯文本（不创建 DSH 原生引用 chip），相对路径以 VS Code 工作区目录为基准，不随 DSH worktree 目录变化。
+- 插入的是 OpenCode 风格纯字符串（不生成任何 chip）。跨工作区时使用完整路径字符串，与剪贴板兜底使用的相对路径格式不同。
 - 不支持 `file://` Electron 壳页面（依赖 DSH `webServer` 的 `auth: 'required'` Cookie 登录态与同源校验，需通过本机 HTTP 访问且浏览器已登录）。
 - 同机运行多个 DSH Host 进程时，VS Code 会在多个 `agent: "dsh"` 上游会话间按协议规则选择；建议单 Host。
 - Host 仅在至少一个浏览器订阅在线时连接 VS Code。VS Code 窗口重载后自动按发现目录重连（退避约 1s..15s）；插件热重载后浏览器订阅会自动重连，个别异常情况下刷新 DSH 页面即可。

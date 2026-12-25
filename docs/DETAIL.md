@@ -15,16 +15,18 @@
 
 ## 引用展示规则
 
-- **只使用 OpenCode 标准格式**：输入框只插入协议事件里的 `opencodeText` 纯文本（无选区 `@src/a.ts`、单行 `@src/a.ts#L12`、多行 `@src/a.ts#L12-30`）。**绝不创建 DSH 原生文件 chip**，也不使用 DSH 绝对路径 `text` 或 `nativeReference`；即使上游消息带有这些字段也会被忽略。
-- **路径与行号格式**：路径是相对 VS Code 所属工作区目录（`workspaceFolder`）的正斜杠 `/` 路径，含空格也不加引号或反引号；行号紧贴路径，单行如 `#L12`、多行如 `#L12-30`。路径基准不按 DSH 会话的 `workingDirectory`（含 worktree）重算，与 OpenCode 连接器及剪贴板格式完全一致。
-- **插入位置与空格**：保留已有草稿，在草稿末尾通过 `inputActions.insertText` 写入 `opencodeText` 加一个尾随空格；若草稿非空且末尾不是空白字符，在引用前额外补一个空格分隔。写入使用 `draftRev` CAS 保护并串行处理同一输入框的多次引用。
+- **只写纯字符串**：输入框只通过 `inputActions.insertText` 写入 OpenCode 风格的普通文本字符串。绝不调用任何引用/chip 插入接口，不生成引用节点，不使用上游 `nativeReference` 或 `text` 字段；也不会调用 `setDraft` 覆盖已有草稿或调用 `submit()` 自动发送。
+- **同工作区 → OpenCode 相对字符串**：当接收会话的有效工作目录与文件所属 VS Code 工作区目录（`workspaceFolder`）一致时，插入 `opencodeText` 原样字符串：无选区如 `@src/a.ts`、单行如 `@src/a.ts#L12`、多行如 `@src/a.ts#L12-30`。
+- **跨工作区 → 完整路径字符串**：两者不一致时（包括会话目录位于 `workspaceFolder` 子目录、会话工作目录已移到 worktree 而 VS Code 工作区是主仓、或会话工作目录无法确定），插入 `@` 加完整文件路径再加相同行号后缀，例如 `@D:\my repo\src\a.ts#L12-30`。路径原样使用，含空格也不加引号或反引号。
+- **会话有效工作目录与判定规则**：Host 用 `workingDirectory` 服务读取会话提交后的工作目录（相对路径解析的真实基准，支持 worktree 移动），不可用时回退 `session.header.cwd`，再回退浏览器订阅连接时的 `root`（订阅者没有 `cwd` 也会正常连接订阅）。比较前把 `\` 换成 `/`、转小写、去掉末尾多余 `/`，要求与 `workspaceFolder` **完全相等**而非目录包含。每个候选会话独立计算插入字符串（含内部重试下一个候选时），缓存只在单次投递内有效。
+- **插入位置、空格与可用阶段**：每次尝试调用 `inputActions.captureInsertion()` 取实时坐标与 `draftRev`，再用 `inputActions.insertText` 写入纯字符串并保护 `draftRev`。插入点不在文档开头（`span.start` 大于 0）时补一个前置空格避免粘连，字符串末尾固定补一个空格。`claimed` 阶段允许插入，仅 `adjudicating`/`submitting`/`sending` 冻结阶段返回非歧义 `busy`。同一输入框的多次投递串行执行。
 - **无效 `opencodeText` 不回退**：若 `opencodeText` 缺失、不是字符串或全为空白，插件不写入任何内容并返回 `{ ok: false, reason: 'refused', ambiguous: false }`，绝不退回插入 `text` 或 `filePath`。
 - **剪贴板兜底**：VS Code 扩展写入系统剪贴板的字符串始终是 OpenCode 标准格式 `@相对路径#L...`（加尾随空格），与所选目标无关；当 DSH 无可用订阅、正忙或连接失败时，由 VS Code 扩展负责剪贴板回退。
 
 ## 多窗口路由
 
 - **不按工作目录过滤文件**：`workspacePolicy` 为 `"any"`，来自任意 VS Code 工作区的文件都可以发送到 DSH 主对话输入框。
-- **候选优先级**：同一 DSH Host 内若有多个打开的主对话输入框（多个会话或窗口），内部按「最近获得焦点（`lastFocusedAt`）→ 最近活动（`lastActivityAt`）→ 最近连接序号」排序选择浏览器订阅者。
+- **候选优先级**：同一 DSH Host 内若有多个打开的主对话输入框（多个会话或窗口），按 `presence` 上报顺序选择浏览器订阅者：Host 为每次接受的 `presence` 分配单调递增序号 `lastFocusSeq`，保证最后上报的订阅者严格排第一（同毫秒也不会乱序）。浏览器在主视图会话订阅就绪、切换为主视图会话、窗口聚焦、页面恢复可见时立即上报 `presence`（同一连接串行发送、合并积压），并在页面内点击或聚焦元素时按 200ms 节流上报；窗口聚焦/交互时只上报当前主视图会话的连接，后台会话不会抢占焦点优先级。上传失败的非歧义候选切换按下一候选各自的工作目录重算插入字符串。
 - **不跨 Agent 改发**：协议层绝不把发给 DSH 的引用改发给 OpenCode，也不反向改发。无订阅者或明确未写入的失败由 VS Code 扩展决定剪贴板兜底。
 - **歧义失败不重试**：一旦某次投递出现等确认超时（`timeout`）、连接中途断开（`connection-lost`）或未知客户端异常（`client-error`）等歧义结果，立即停止内部候选切换，避免两个输入框里出现两份引用或迟到插入。输入框忙碌（`busy`）、根目录已切换（`stale-session`）、草稿并发修改未写入（`draft-changed`）、缺少有效 `opencodeText`（`refused`）等属于明确未写入的非歧义失败，可在剩余预算内尝试下一个候选。
 
@@ -48,7 +50,7 @@ DSH Host 与其自身浏览器页面之间的 `/dsh-vscode-connector/events`、`
 
 - 仅支持通过**本机 HTTP** 提供、且浏览器已登录 DSH 的 Web GUI（依赖 DSH `webServer` 的 `auth: 'required'` Cookie 登录鉴权与同源检查）。不支持 `file://` 协议加载的 Electron 壳页面。
 - 同机同时运行多个 DSH Host 进程且都连接同一 VS Code 时，VS Code 侧按协议会话排序规则（工作区匹配得分、连接时间等）选择其中一个上游会话；建议单 Host 使用。
-- 插入内容为 OpenCode 格式纯文本引用，不创建 DSH 原生文件 chip；相对路径以 VS Code 工作区目录为基准，不随 DSH 会话 worktree 目录变化。
+- 插入内容为 OpenCode 风格纯字符串；跨工作区时使用完整路径，不创建任何引用节点，因此不会随会话 worktree 切换而指错相对路径。
 
 ## 隐私
 

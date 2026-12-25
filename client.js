@@ -7,8 +7,10 @@ window.__ModuleLoader__.load({
     const ACK_PATH = '/dsh-vscode-connector/ack';
     const PRESENCE_PATH = '/dsh-vscode-connector/presence';
     const MAX_PROCESSED = 300;
+    const PRESENCE_THROTTLE_MS = 200;
     const connections = new Map();
     const processedRequests = new Set();
+    let lastActivePresenceAt = 0;
 
     function delay(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,13 +25,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function sameRoot(left, right) {
-      return typeof left === 'string'
-        && typeof right === 'string'
-        && left.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-          === right.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    }
-
     function endpoint(resourcePath) {
       return new URL(resourcePath, window.location.origin).toString();
     }
@@ -40,12 +35,21 @@ window.__ModuleLoader__.load({
         && (typeof document.hasFocus !== 'function' || document.hasFocus());
     }
 
+    function frozenPhase(phase) {
+      return phase === 'adjudicating' || phase === 'submitting' || phase === 'sending';
+    }
+
     function isExpired(message) {
       return typeof message.expiresAt === 'number' && Date.now() >= message.expiresAt;
     }
 
     async function reportPresence(connection) {
       if (connection.closed || !connection.subscriberId || !pageIsFocused()) return;
+      if (connection.presenceInFlight) {
+        connection.presencePending = true;
+        return;
+      }
+      connection.presenceInFlight = true;
       try {
         await fetch(endpoint(PRESENCE_PATH), {
           method: 'POST',
@@ -55,6 +59,40 @@ window.__ModuleLoader__.load({
         });
       } catch {
         // The Host simply keeps the previous focus ordering until the next report.
+      } finally {
+        connection.presenceInFlight = false;
+        if (connection.presencePending) {
+          connection.presencePending = false;
+          void reportPresence(connection);
+        }
+      }
+    }
+
+    function connectionHasMainViewer(connection) {
+      for (const viewer of connection.viewers) {
+        if (viewer.isMain) return true;
+      }
+      return false;
+    }
+
+    function presenceTargets() {
+      const all = [];
+      const main = [];
+      for (const connection of connections.values()) {
+        if (connection.closed) continue;
+        all.push(connection);
+        if (connectionHasMainViewer(connection)) main.push(connection);
+      }
+      return main.length > 0 ? main : all;
+    }
+
+    function reportActivePresence(force) {
+      if (!pageIsFocused()) return;
+      const now = Date.now();
+      if (!force && now - lastActivePresenceAt < PRESENCE_THROTTLE_MS) return;
+      lastActivePresenceAt = now;
+      for (const connection of presenceTargets()) {
+        void reportPresence(connection);
       }
     }
 
@@ -76,29 +114,62 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function activeViewerFor(connection) {
+      for (const viewer of connection.viewers) {
+        if (viewer.sessionId !== connection.sessionId) continue;
+        const actions = viewer.inputActions;
+        if (actions
+          && typeof actions.captureInsertion === 'function'
+          && typeof actions.insertText === 'function') {
+          return viewer;
+        }
+      }
+      return undefined;
+    }
+
+    function validSpan(span) {
+      return Boolean(span)
+        && Number.isInteger(span.start)
+        && Number.isInteger(span.end)
+        && Number.isInteger(span.draftRev)
+        && span.start >= 0
+        && span.start <= span.end;
+    }
+
     async function appendReference(connection, text) {
       let lastReason = 'no-input';
       for (let attempt = 0; attempt < 8; attempt++) {
         if (connection.closed) return { ok: false, reason: 'stale-session' };
-        const latest = connection.latest;
-        if (!latest || !latest.inputActions || !latest.input) {
+        const viewer = activeViewerFor(connection);
+        if (!viewer) {
           lastReason = 'no-input';
           await delay(20);
           continue;
         }
-        const input = latest.input;
-        if (input.phase !== 'plain') return { ok: false, reason: 'busy' };
-        if (!sameRoot(latest.root, connection.root)) return { ok: false, reason: 'stale-session' };
-
-        const separator = input.draft.length > 0 && !/\s$/.test(input.draft) ? ' ' : '';
-        const span = {
-          start: input.draft.length,
-          end: input.draft.length,
-          draftRev: input.draftRev
-        };
-        // The native input actions guard the edit against a stale draftRev.
-        // A false result usually means React has not published the new draft yet.
-        if (latest.inputActions.insertText(separator + text + ' ', span)) return { ok: true };
+        if (frozenPhase(viewer.input && viewer.input.phase)) {
+          return { ok: false, reason: 'busy' };
+        }
+        const inputActions = viewer.inputActions;
+        let span;
+        try {
+          span = inputActions.captureInsertion();
+        } catch {
+          span = undefined;
+        }
+        if (!validSpan(span)) {
+          lastReason = 'draft-changed';
+          await delay(20 + attempt * 15);
+          continue;
+        }
+        // captureInsertion returns live detect-coordinate offsets and live draftRev.
+        // Never derive offsets from input.draft (which expands reference text).
+        const separator = span.start > 0 ? ' ' : '';
+        const targetSpan = { start: span.start, end: span.end, draftRev: span.draftRev };
+        // insertText itself guards live phase and draftRev; let exceptions reach
+        // the queue's ambiguous client-error handler instead of acking draft-changed.
+        if (inputActions.insertText(separator + text + ' ', targetSpan)) {
+          return { ok: true };
+        }
         lastReason = 'draft-changed';
         await delay(20 + attempt * 15);
       }
@@ -129,15 +200,10 @@ window.__ModuleLoader__.load({
       connection.closed = true;
       clearTimeout(connection.retryTimer);
       connection.retryTimer = undefined;
-      if (connection.presenceHandlers) {
-        window.removeEventListener('focus', connection.presenceHandlers);
-        if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', connection.presenceHandlers);
-        }
-        connection.presenceHandlers = null;
-      }
+      connection.presencePending = false;
       if (connection.source) connection.source.close();
       connection.source = null;
+      connection.viewers.clear();
       connection.queue = Promise.resolve();
       if (connections.get(connection.sessionId) === connection) {
         connections.delete(connection.sessionId);
@@ -148,16 +214,10 @@ window.__ModuleLoader__.load({
       if (typeof EventSource !== 'function') return;
       const url = new URL(endpoint(EVENT_PATH));
       url.searchParams.set('sessionId', connection.sessionId);
-      url.searchParams.set('root', connection.root);
-      if (!connection.presenceHandlers) {
-        connection.presenceHandlers = () => { void reportPresence(connection); };
-        window.addEventListener('focus', connection.presenceHandlers);
-        if (typeof document !== 'undefined') {
-          document.addEventListener('visibilitychange', connection.presenceHandlers);
-        }
-      }
+      url.searchParams.set('root', connection.root || '');
       const connect = () => {
         if (connection.closed) return;
+        connection.subscriberId = '';
         const source = new EventSource(url.toString());
         connection.source = source;
         source.addEventListener('open', () => {
@@ -209,23 +269,24 @@ window.__ModuleLoader__.load({
     }
 
     function acquireConnection(sessionId, root) {
-      let connection = connections.get(sessionId);
-      if (connection && sameRoot(connection.root, root)) {
-        connection.refs += 1;
-        return connection;
+      const existing = connections.get(sessionId);
+      if (existing && !existing.closed) {
+        existing.refs += 1;
+        existing.root = typeof root === 'string' ? root : '';
+        return existing;
       }
-      if (connection) closeConnection(connection);
-      connection = {
+      const connection = {
         sessionId,
-        root,
+        root: typeof root === 'string' ? root : '',
         refs: 1,
         closed: false,
         source: null,
         retryTimer: undefined,
         retryDelay: 1000,
         subscriberId: '',
-        presenceHandlers: null,
-        latest: null,
+        presenceInFlight: false,
+        presencePending: false,
+        viewers: new Set(),
         queue: Promise.resolve()
       };
       connections.set(sessionId, connection);
@@ -253,21 +314,47 @@ window.__ModuleLoader__.load({
           const summary = state.byId[sessionId];
           return summary && typeof summary.cwd === 'string' ? summary.cwd : '';
         });
+        const isMain = useSessions((state) => {
+          const summary = state.byId[sessionId];
+          return Boolean(summary && summary.retainedBy && summary.retainedBy.mainView > 0);
+        });
         const input = useInput((state) => state);
         const connectionRef = React.useRef(null);
-        const latest = { input, inputActions, sessionId, root };
-        if (connectionRef.current) connectionRef.current.latest = latest;
+        const viewerRef = React.useRef(null);
+        if (viewerRef.current === null) {
+          viewerRef.current = { sessionId, input, inputActions, root, isMain };
+        } else {
+          const viewer = viewerRef.current;
+          viewer.sessionId = sessionId;
+          viewer.input = input;
+          viewer.inputActions = inputActions;
+          viewer.root = root;
+          viewer.isMain = isMain;
+        }
 
         React.useEffect(() => {
-          if (!root) return undefined;
+          if (typeof sessionId !== 'string' || !sessionId) return undefined;
           const connection = acquireConnection(sessionId, root);
+          const viewer = viewerRef.current;
+          connection.viewers.add(viewer);
           connectionRef.current = connection;
-          connection.latest = latest;
           return () => {
             if (connectionRef.current === connection) connectionRef.current = null;
+            connection.viewers.delete(viewer);
             releaseConnection(connection);
           };
-        }, [sessionId, root]);
+        }, [sessionId]);
+
+        React.useEffect(() => {
+          const connection = connectionRef.current;
+          if (connection) connection.root = root;
+        }, [root]);
+
+        React.useEffect(() => {
+          if (!isMain) return;
+          const connection = connectionRef.current;
+          if (connection) void reportPresence(connection);
+        }, [isMain, sessionId]);
 
         return null;
       };
@@ -290,7 +377,27 @@ window.__ModuleLoader__.load({
         }, Subscriber)
       );
       if (typeof ctx.effect === 'function') {
-        ctx.effect(() => () => closeAllConnections());
+        ctx.effect(() => {
+          const onFocusEvent = () => { reportActivePresence(true); };
+          const onVisibilityChange = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+              reportActivePresence(true);
+            }
+          };
+          const onInteract = () => { reportActivePresence(false); };
+          window.addEventListener('focus', onFocusEvent);
+          document.addEventListener('visibilitychange', onVisibilityChange);
+          document.addEventListener('focusin', onInteract, true);
+          document.addEventListener('pointerdown', onInteract, true);
+          return () => {
+            window.removeEventListener('focus', onFocusEvent);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            document.removeEventListener('focusin', onInteract, true);
+            document.removeEventListener('pointerdown', onInteract, true);
+            lastActivePresenceAt = 0;
+            closeAllConnections();
+          };
+        });
       }
     }
 

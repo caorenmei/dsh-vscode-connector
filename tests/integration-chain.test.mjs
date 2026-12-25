@@ -361,11 +361,12 @@ async function startFakeVscode(t) {
  * Runs real index.js apply(ctx, config) over a real node:http server so the
  * exact Host route handlers, deliver adapter, and lifecycle are exercised.
  */
-async function startDshHost(t, rawConfig) {
+async function startDshHost(t, rawConfig, hostServices = {}) {
   const routes = new Map();
   const registrations = [];
   let effectCleanup = null;
   const fakeCtx = {
+    get(name) { return hostServices[name]; },
     webServer: {
       register(options) {
         registrations.push(options);
@@ -689,7 +690,8 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, OpenCode text, f
   // Still only ONE upstream DSH session to VS Code despite two browser tabs:
   assert.equal(vscode.activeCount('dsh'), 1);
 
-  // Switch focus back to A: still uses opencodeText verbatim (never relative to session root).
+  // Switch focus back to A (whose root is ROOT_A while workspaceFolder is ROOT_B):
+  // cross-workspace target receives the full OpenCode-style path string.
   await browserA.presence();
   await delay(5);
   await browserA.presence();
@@ -702,7 +704,7 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, OpenCode text, f
   });
   assert.equal(deliveryC.delivered, true);
   assert.equal(seenA.length, 2);
-  assert.equal(seenA[1].text, '@lib/b.ts#L5-8');
+  assert.equal(seenA[1].text, `@${fileB}#L5-8`);
   assert.equal(seenB.length, 1);
 
   // No cross-agent fallback: target 'opencode' has no candidates and never touches DSH.
@@ -715,6 +717,235 @@ test('index.js manifest exports and real-HTTP chain: lifecycle, OpenCode text, f
   assert.deepEqual(cross, { delivered: false, reason: 'no-candidates', attempts: 0 });
   assert.equal(seenA.length, 2);
   assert.equal(seenB.length, 1);
+  assert.deepEqual(vscode.state.rejectedAcks, []);
+});
+
+test('index.js chain: workspace match uses opencodeText; cross-workspace/subdir/worktree uses full path string', async (t) => {
+  const vscode = await startFakeVscode(t);
+  const wtRoot = path.join(ROOT_A, '.agents', 'worktrees', 'feat-x');
+  const subDir = path.join(ROOT_A, 'src');
+  const sessionInfo = {
+    's-ws': { workingDir: ROOT_A, headerCwd: ROOT_A },
+    's-wt': { workingDir: wtRoot, headerCwd: ROOT_A },
+    's-sub': { workingDir: subDir, headerCwd: subDir }
+  };
+  const hostServices = {
+    sessions: {
+      get(id) {
+        const info = sessionInfo[id];
+        return info ? { id, header: { cwd: info.headerCwd } } : undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) { return sessionInfo[session.id]?.workingDir; }
+    }
+  };
+  const host = await startDshHost(t, { discoveryDir: vscode.discoveryDir, autoConnect: true }, hostServices);
+
+  const browsers = {};
+  for (const [sessionId, subRoot] of [['s-ws', ROOT_A], ['s-wt', ROOT_A], ['s-sub', subDir]]) {
+    const browser = await connectBrowser(host.origin, {
+      sessionId,
+      root: subRoot, // stale/initial subscriber root; Host workingDirectory must win
+      onInsert: async (msg, sim) => sim.postAck(msg, true)
+    });
+    t.after(() => browser.close());
+    await browser.presence();
+    browsers[sessionId] = browser;
+  }
+  await waitFor(() => vscode.activeCount('dsh') === 1, 2500);
+
+  const fileA = path.join(ROOT_A, 'src', 'app.ts');
+  async function sendFocused(sessionId, input) {
+    await browsers[sessionId].presence(); // lastFocusSeq makes this target strictly first
+    const result = await vscode.sendReference('dsh', input);
+    assert.deepEqual(result, { delivered: true, reason: undefined, attempts: 1 }, sessionId);
+    return browsers[sessionId].inserts.at(-1);
+  }
+
+  // Same workspace -> opencodeText verbatim.
+  const sameMsg = await sendFocused('s-ws', {
+    filePath: fileA,
+    relativePath: 'src/app.ts',
+    workspaceFolder: ROOT_A,
+    lineStart: 12,
+    lineEnd: 30,
+    opencodeText: '@src/app.ts#L12-30'
+  });
+  assert.equal(sameMsg.text, '@src/app.ts#L12-30');
+  assert.equal('nativeReference' in sameMsg, false);
+
+  // Session moved to worktree while VS Code workspaceFolder is main ROOT_A -> full path.
+  const wtCross = await sendFocused('s-wt', {
+    filePath: fileA,
+    relativePath: 'src/app.ts',
+    workspaceFolder: ROOT_A,
+    lineStart: 12,
+    lineEnd: 30,
+    opencodeText: '@src/app.ts#L12-30'
+  });
+  assert.equal(wtCross.text, `@${fileA}#L12-30`);
+
+  // Session in worktree receiving file inside worktree workspace -> relative again.
+  const wtLocalFile = path.join(wtRoot, 'src', 'local.ts');
+  const wtLocal = await sendFocused('s-wt', {
+    filePath: wtLocalFile,
+    relativePath: 'src/local.ts',
+    workspaceFolder: wtRoot,
+    opencodeText: '@src/local.ts#L4'
+  });
+  assert.equal(wtLocal.text, '@src/local.ts#L4');
+
+  // Session cwd is a subdirectory of VS Code workspaceFolder -> NOT same workspace -> full path.
+  const subCross = await sendFocused('s-sub', {
+    filePath: fileA,
+    relativePath: 'src/app.ts',
+    workspaceFolder: ROOT_A,
+    lineStart: 7,
+    lineEnd: 7,
+    opencodeText: '@src/app.ts#L7'
+  });
+  assert.equal(subCross.text, `@${fileA}#L7`);
+
+  // No-selection cross-workspace -> no #L suffix.
+  const noLine = await sendFocused('s-wt', {
+    filePath: fileA,
+    relativePath: 'src/app.ts',
+    workspaceFolder: ROOT_A,
+    opencodeText: '@src/app.ts'
+  });
+  assert.equal(noLine.text, `@${fileA}`);
+  assert.deepEqual(vscode.state.rejectedAcks, []);
+});
+
+test('index.js chain: workspace fallbacks and root-empty full path safety', async (t) => {
+  const vscode = await startFakeVscode(t);
+  const sessionInfo = {
+    's-hdr': { workingDir: undefined, headerCwd: ROOT_A },
+    's-throw-wd': { workingDir: undefined, headerCwd: ROOT_A, throwWd: true }
+  };
+  const hostServices = {
+    sessions: {
+      get(id) {
+        const info = sessionInfo[id];
+        return info ? { id, header: { cwd: info.headerCwd } } : undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) {
+        if (sessionInfo[session.id]?.throwWd) throw new Error('wd boom');
+        return sessionInfo[session.id]?.workingDir;
+      }
+    }
+  };
+  const host = await startDshHost(t, { discoveryDir: vscode.discoveryDir, autoConnect: true }, hostServices);
+
+  // workingDirectory undefined -> header.cwd (ROOT_A) used for workspace match.
+  const hdrBrowser = await connectBrowser(host.origin, {
+    sessionId: 's-hdr',
+    root: ROOT_A,
+    onInsert: async (msg, sim) => sim.postAck(msg, true)
+  });
+  t.after(() => hdrBrowser.close());
+
+  // workingDirectory throws -> safeInvoke catches and header.cwd used.
+  const throwBrowser = await connectBrowser(host.origin, {
+    sessionId: 's-throw-wd',
+    root: ROOT_A,
+    onInsert: async (msg, sim) => sim.postAck(msg, true)
+  });
+  t.after(() => throwBrowser.close());
+
+  // Session unknown to sessions/workingDirectory AND root='' -> workspace unknown -> full path safety.
+  const emptyRootBrowser = await connectBrowser(host.origin, {
+    sessionId: 's-unknown-empty-root',
+    root: '',
+    onInsert: async (msg, sim) => sim.postAck(msg, true)
+  });
+  t.after(() => emptyRootBrowser.close());
+  await waitFor(() => vscode.activeCount('dsh') === 1, 2500);
+
+  const fileA = path.join(ROOT_A, 'lib', 'f.ts');
+  await hdrBrowser.presence();
+  assert.equal((await vscode.sendReference('dsh', {
+    filePath: fileA, relativePath: 'lib/f.ts', workspaceFolder: ROOT_A, opencodeText: '@lib/f.ts#L9'
+  })).delivered, true);
+  assert.equal(hdrBrowser.inserts.at(-1).text, '@lib/f.ts#L9', 'header.cwd fallback matches workspaceFolder');
+
+  await throwBrowser.presence();
+  assert.equal((await vscode.sendReference('dsh', {
+    filePath: fileA, relativePath: 'lib/f.ts', workspaceFolder: ROOT_A, opencodeText: '@lib/f.ts#L9'
+  })).delivered, true);
+  assert.equal(throwBrowser.inserts.at(-1).text, '@lib/f.ts#L9', 'throwing workingDirectory falls back to header.cwd');
+
+  await emptyRootBrowser.presence();
+  assert.equal((await vscode.sendReference('dsh', {
+    filePath: fileA, relativePath: 'lib/f.ts', workspaceFolder: ROOT_A, opencodeText: '@lib/f.ts#L9'
+  })).delivered, true);
+  assert.equal(emptyRootBrowser.inserts.at(-1).text, `@${fileA}#L9`, 'unknown session workspace safely uses full path');
+  assert.deepEqual(vscode.state.rejectedAcks, []);
+});
+
+test('index.js chain: per-candidate path text recomputed on busy retry and presence switch between two sessions', async (t) => {
+  const vscode = await startFakeVscode(t);
+  const otherRoot = path.join(path.dirname(ROOT_A), 'other-ws-root-dsh-vsc');
+  const sessionInfo = {
+    's-a': { workingDir: ROOT_A, headerCwd: ROOT_A },
+    's-b': { workingDir: otherRoot, headerCwd: otherRoot }
+  };
+  const hostServices = {
+    sessions: {
+      get(id) {
+        const info = sessionInfo[id];
+        return info ? { id, header: { cwd: info.headerCwd } } : undefined;
+      }
+    },
+    workingDirectory: {
+      get(session) { return sessionInfo[session.id]?.workingDir; }
+    }
+  };
+  const host = await startDshHost(t, { discoveryDir: vscode.discoveryDir, autoConnect: true }, hostServices);
+  const fileA = path.join(ROOT_A, 'lib', 'f.ts');
+
+  // Only A and B subscribers exist on this Host:
+  // s-b (workspace = otherRoot, mismatch -> full path) preferred and nacks busy;
+  // s-a (workspace = ROOT_A, match -> relative) retried and gets A's relative text.
+  let bBehavior = 'busy';
+  const seenB = [];
+  const seenA = [];
+  const browserB = await connectBrowser(host.origin, {
+    sessionId: 's-b',
+    root: otherRoot,
+    onInsert: async (msg, sim) => {
+      seenB.push(msg);
+      await sim.postAck(msg, bBehavior !== 'busy', bBehavior === 'busy' ? 'busy' : undefined);
+    }
+  });
+  const browserA = await connectBrowser(host.origin, {
+    sessionId: 's-a',
+    root: ROOT_A,
+    onInsert: async (msg, sim) => { seenA.push(msg); await sim.postAck(msg, true); }
+  });
+  t.after(() => { browserB.close(); browserA.close(); });
+
+  await browserB.presence();
+  const delivered = await vscode.sendReference('dsh', {
+    filePath: fileA, relativePath: 'lib/f.ts', workspaceFolder: ROOT_A, opencodeText: '@lib/f.ts#L11'
+  });
+  assert.deepEqual(delivered, { delivered: true, reason: undefined, attempts: 1 });
+  assert.equal(seenB.length, 1);
+  assert.equal(seenA.length, 1);
+  assert.equal(seenB[0].text, `@${fileA}#L11`, 'preferred B got B-specific full path before nacking busy');
+  assert.equal(seenA[0].text, '@lib/f.ts#L11', 'retried A got A-specific relative path recomputed for A');
+
+  // Switch presence to A without reconnecting: A receives relative text directly, B untouched.
+  bBehavior = 'ok';
+  await browserA.presence();
+  assert.equal((await vscode.sendReference('dsh', {
+    filePath: fileA, relativePath: 'lib/f.ts', workspaceFolder: ROOT_A, opencodeText: '@lib/f.ts#L12'
+  })).delivered, true);
+  assert.equal(seenA.at(-1).text, '@lib/f.ts#L12');
+  assert.equal(seenB.length, 1, 'A focused session received; B did not get another insert');
   assert.deepEqual(vscode.state.rejectedAcks, []);
 });
 

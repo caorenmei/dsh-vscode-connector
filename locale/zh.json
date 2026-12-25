@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "VS Code 连接器",
-    "description": "通过统一协议连接 vscode-agent-bridge，将文件和行号引用以 OpenCode 格式文本（@相对路径#L...）插入 DSH 主对话输入框。",
+    "description": "通过统一协议连接 vscode-agent-bridge，向 DSH 主对话输入框插入 OpenCode 风格纯字符串（同工作区相对路径、跨工作区完整路径）。",
     "detail": "docs/DETAIL.md"
   }
 }

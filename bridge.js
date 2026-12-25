@@ -98,6 +98,7 @@ export function createBridge(options = {}) {
   const changeListeners = new Set();
   let disposed = false;
   let sequence = 0;
+  let focusSequence = 0;
 
   function notifyChangeListeners() {
     for (const listener of [...changeListeners]) {
@@ -159,7 +160,8 @@ export function createBridge(options = {}) {
   function deliveryCandidates() {
     return [...subscribers.values()]
       .filter((subscriber) => !subscriber.closed)
-      .sort((left, right) => right.lastFocusedAt - left.lastFocusedAt
+      .sort((left, right) => right.lastFocusSeq - left.lastFocusSeq
+        || right.lastFocusedAt - left.lastFocusedAt
         || right.lastActivityAt - left.lastActivityAt
         || right.sequence - left.sequence);
   }
@@ -259,10 +261,21 @@ export function createBridge(options = {}) {
         if (remaining <= 0) {
           return { ok: false, reason: 'timeout', ambiguous: true };
         }
+        let candidateText = payload.text;
+        if (typeof optionsForCall.textForCandidate === 'function') {
+          try {
+            const value = optionsForCall.textForCandidate(candidate);
+            if (typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TEXT_LENGTH) {
+              candidateText = value;
+            }
+          } catch {
+            // Fall back to the validated payload.text for this candidate.
+          }
+        }
         const message = {
           requestId: payload.requestId,
           filePath: payload.filePath,
-          text: payload.text,
+          text: candidateText,
           ...(typeof payload.expiresAt === 'number' ? { expiresAt: payload.expiresAt } : {})
         };
         const outcome = await deliverTo(
@@ -300,7 +313,9 @@ export function createBridge(options = {}) {
     }
     const sessionId = url.searchParams.get('sessionId') ?? '';
     const root = url.searchParams.get('root') ?? '';
-    if (!validIdentifier(sessionId, MAX_ID_LENGTH) || !isAbsolutePath(root)) {
+    if (!validIdentifier(sessionId, MAX_ID_LENGTH)
+      || root.length > 4096
+      || (root !== '' && !isAbsolutePath(root))) {
       writeJson(res, 400, { ok: false, reason: 'invalid-subscriber' });
       return;
     }
@@ -320,6 +335,7 @@ export function createBridge(options = {}) {
       connectedAt: Date.now(),
       lastActivityAt: Date.now(),
       lastFocusedAt: 0,
+      lastFocusSeq: 0,
       sequence: ++sequence,
       closed: false,
       heartbeat: undefined
@@ -378,6 +394,7 @@ export function createBridge(options = {}) {
     }
     const now = Date.now();
     subscriber.lastFocusedAt = now;
+    subscriber.lastFocusSeq = ++focusSequence;
     subscriber.lastActivityAt = now;
     return { status: 200, body: { ok: true } };
   }

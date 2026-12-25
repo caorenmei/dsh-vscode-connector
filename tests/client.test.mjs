@@ -151,12 +151,18 @@ function createHarness(options = {}) {
     fetchCallsTarget.push({ url, init, body: init?.body ? JSON.parse(init.body) : undefined });
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
+  const fetchImpl = options.fetchImpl
+    ? async (url, init) => {
+        fetchCallsTarget.push({ url, init, body: init?.body ? JSON.parse(init.body) : undefined });
+        return options.fetchImpl(url, init);
+      }
+    : defaultFetch;
 
   const sandbox = {
     window: fakeWindow,
     document: fakeDocument,
     EventSource: FakeEventSource,
-    fetch: options.fetchImpl ?? defaultFetch,
+    fetch: fetchImpl,
     URL,
     setTimeout: options.setTimeout ?? setTimeout,
     clearTimeout: options.clearTimeout ?? clearTimeout,
@@ -172,34 +178,18 @@ function createHarness(options = {}) {
     return hookRunner.React;
   });
 
-  // Default composer spies.
+  // Default composer spies (plain inputActions only — no chip or sessionInput mocks).
   const state = {
-    addReferencesImpl: () => true,
-    canInsertReferencesImpl: () => true,
     insertTextImpl: () => true,
-    captureSpan: { start: 1, end: 1, draftRev: 1 }
+    captureSpan: { start: 0, end: 0, draftRev: 1 },
+    captureImpl: null
   };
   const spies = {
-    addReferences: [],
-    canInsertReferences: 0,
     insertText: [],
     captureInsertion: 0,
     setDraft: 0,
-    submit: 0,
-    binding: []
+    submit: 0
   };
-
-  const sessionInput = {
-    canInsertReferences: () => {
-      spies.canInsertReferences += 1;
-      return state.canInsertReferencesImpl();
-    },
-    addReferences: (items) => {
-      spies.addReferences.push(items);
-      return state.addReferencesImpl(items);
-    }
-  };
-  const sessionCtx = { marker: 'session-context' };
 
   const slotsInjected = [];
   const registered = [];
@@ -213,21 +203,6 @@ function createHarness(options = {}) {
       register(opts, component) {
         registered.push({ opts, component });
         return () => {};
-      }
-    },
-    sessions: {
-      binding: (sessionId) => {
-        spies.binding.push(sessionId);
-        if (options.noBinding) return undefined;
-        return { ctx: sessionCtx };
-      }
-    },
-    conversation: {
-      input: {
-        for: (ctxArg) => {
-          assert.equal(ctxArg, sessionCtx);
-          return options.noSessionInput ? undefined : sessionInput;
-        }
       }
     },
     effect(fn) {
@@ -244,7 +219,14 @@ function createHarness(options = {}) {
   function makeProps(view) {
     return {
       sessionId: view.sessionId,
-      useSessions: (selector) => selector({ byId: { [view.sessionId]: { cwd: view.root } } }),
+      useSessions: (selector) => selector({
+        byId: {
+          [view.sessionId]: {
+            ...(view.omitSummaryCwd ? {} : { cwd: view.root }),
+            retainedBy: { mainView: view.mainView ? 1 : 0 }
+          }
+        }
+      }),
       useInput: (selector) => selector(view.input),
       inputActions: view.inputActions
     };
@@ -254,12 +236,14 @@ function createHarness(options = {}) {
     assert.ok(registered.length >= 1, 'Subscriber registered');
     const view = {
       sessionId: overrides.sessionId ?? 'sess-1',
-      root: overrides.root ?? 'D:\\repo',
+      root: Object.hasOwn(overrides, 'root') ? overrides.root : 'D:\\repo',
+      omitSummaryCwd: overrides.omitSummaryCwd ?? false,
+      mainView: overrides.mainView ?? false,
       input: overrides.input ?? { draft: '', draftRev: 1, phase: 'plain' },
       inputActions: overrides.inputActions ?? {
         captureInsertion: () => {
           spies.captureInsertion += 1;
-          return state.captureSpan;
+          return state.captureImpl ? state.captureImpl() : { ...state.captureSpan };
         },
         insertText: (text, span) => {
           spies.insertText.push({ text, span });
@@ -393,7 +377,7 @@ test('EventSource opens on origin with encoded sessionId/root, hello triggers pr
   assert.equal(presenceCalls(harness).length, 3);
 });
 
-test('plain OpenCode text insert supports bare, single-line, multi-line, and spaced paths without chips', async () => {
+test('plain OpenCode string insert supports bare, single-line, multi-line, and spaced strings via insertText only', async () => {
   const cases = [
     '@src/a.ts',
     '@src/a.ts#L12',
@@ -409,18 +393,14 @@ test('plain OpenCode text insert supports bare, single-line, multi-line, and spa
       expiresAt: Date.now() + 5000,
       filePath: 'D:\\repo\\src\\a.ts',
       text: reference,
-      opencodeText: '@different-field-should-not-be-read-by-client.ts',
-      nativeReference: { mention: '@D:\\repo\\src\\a.ts', label: 'a.ts', lineText: '#L99' }
+      opencodeText: '@different-field-should-not-be-read-by-client.ts'
     });
     await flush();
 
     assert.equal(harness.spies.insertText.length, 1, reference);
     assert.equal(harness.spies.insertText[0].text, `${reference} `, reference);
     assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 0, end: 0, draftRev: 1 });
-    assert.equal(harness.spies.addReferences.length, 0, 'never calls addReferences');
-    assert.equal(harness.spies.canInsertReferences, 0, 'never calls canInsertReferences');
-    assert.equal(harness.spies.captureInsertion, 0, 'never calls captureInsertion');
-    assert.equal(harness.spies.binding.length, 0, 'never resolves session native binding');
+    assert.equal(harness.spies.captureInsertion, 1, 'captures live insertion span once');
     assert.equal(harness.spies.setDraft, 0);
     assert.equal(harness.spies.submit, 0);
 
@@ -436,31 +416,46 @@ test('plain OpenCode text insert supports bare, single-line, multi-line, and spa
   }
 });
 
-test('plain text insert prepends separator after non-whitespace draft and ignores nativeReference', async () => {
+test('insert uses captureInsertion detect span and live draftRev instead of draft.length or React snapshot', async () => {
   const harness = createHarness();
   harness.mountSubscriber({
-    input: { draft: 'existing draft', draftRev: 7, phase: 'plain' }
+    input: { draft: 'x'.repeat(200), draftRev: 2, phase: 'plain' },
+    inputActions: {
+      captureInsertion: () => {
+        harness.spies.captureInsertion += 1;
+        return { start: 4, end: 4, draftRev: 9 };
+      },
+      insertText: (text, span) => {
+        harness.spies.insertText.push({ text, span });
+        return span.draftRev === 9 && span.end <= 10; // live shell rev 9, detectLength 10
+      }
+    }
   });
   harness.eventSources[0].emit('insert', {
-    requestId: 'req-fallback',
-    deliveryId: 'del-fallback',
-    text: '@src/a.ts#L2',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L2' }
+    requestId: 'req-coords',
+    deliveryId: 'del-coords',
+    text: '@src/a.ts#L2'
   });
   await flush();
 
-  assert.equal(harness.spies.addReferences.length, 0);
   assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, ' @src/a.ts#L2 ');
-  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 14, end: 14, draftRev: 7 });
-  assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-fallback', requestId: 'req-fallback', ok: true });
+  assert.equal(harness.spies.insertText[0].text, ' @src/a.ts#L2 ', 'span.start 4 > 0 adds one leading separator');
+  assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 4, end: 4, draftRev: 9 });
+  assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-coords', requestId: 'req-coords', ok: true });
 });
 
-test('plain text insert uses no extra separator when draft ends in whitespace, and retries CAS draftRev', async () => {
+test('span.start 0 inserts no leading space and retries with fresh captureInsertion spans', async () => {
   const harness = createHarness();
+  const revs = [2, 3, 4];
+  let capIndex = 0;
+  harness.state.captureImpl = () => {
+    const rev = revs[Math.min(capIndex++, revs.length - 1)];
+    return { start: 0, end: 0, draftRev: rev };
+  };
   harness.state.insertTextImpl = () => {
     harness.state.attempts = (harness.state.attempts || 0) + 1;
-    return harness.state.attempts >= 3; // fails twice then succeeds
+    const last = harness.spies.insertText.at(-1);
+    return harness.state.attempts >= 3 && last.span.draftRev === 4;
   };
   harness.mountSubscriber({
     input: { draft: 'hello\n', draftRev: 2, phase: 'plain' }
@@ -472,40 +467,79 @@ test('plain text insert uses no extra separator when draft ends in whitespace, a
   });
   await flush(300);
   assert.equal(harness.spies.insertText.length, 3);
+  assert.equal(harness.spies.captureInsertion, 3, 'captureInsertion called fresh on each attempt');
   assert.equal(harness.spies.insertText[0].text, '@src/b.ts ');
+  assert.deepEqual(harness.spies.insertText.map((c) => c.span.draftRev), [2, 3, 4]);
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-cas', requestId: 'req-cas', ok: true });
 });
 
-test('busy phase refuses insertion without calling insertText or mutating draft', async () => {
-  const harness = createHarness();
-  harness.mountSubscriber({
-    input: { draft: 'keep me', draftRev: 1, phase: 'submitting' }
+test('claimed phase inserts plain string; adjudicating/submitting/sending refuse with busy and zero writes', async () => {
+  for (const phase of ['adjudicating', 'submitting', 'sending']) {
+    const harness = createHarness();
+    harness.mountSubscriber({
+      input: { draft: 'keep me', draftRev: 1, phase }
+    });
+    harness.eventSources[0].emit('insert', {
+      requestId: `req-busy-${phase}`,
+      deliveryId: `del-busy-${phase}`,
+      text: '@src/a.ts'
+    });
+    await flush();
+    assert.deepEqual(ackCalls(harness)[0].body, {
+      deliveryId: `del-busy-${phase}`, requestId: `req-busy-${phase}`, ok: false, reason: 'busy'
+    }, phase);
+    assert.equal(harness.spies.insertText.length, 0, phase);
+    assert.equal(harness.spies.captureInsertion, 0, phase);
+    assert.equal(harness.spies.setDraft, 0);
+    assert.equal(harness.spies.submit, 0);
+  }
+
+  const claimed = createHarness();
+  claimed.mountSubscriber({
+    input: { draft: '/goal ', draftRev: 3, phase: 'claimed' }
   });
-  harness.eventSources[0].emit('insert', {
-    requestId: 'req-busy',
-    deliveryId: 'del-busy',
-    text: '@D:\\repo\\a.ts',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L1' }
+  claimed.eventSources[0].emit('insert', {
+    requestId: 'req-claimed',
+    deliveryId: 'del-claimed',
+    text: '@src/task.md#L3'
   });
   await flush();
-  assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-busy', requestId: 'req-busy', ok: false, reason: 'busy' });
-  assert.equal(harness.spies.addReferences.length, 0);
-  assert.equal(harness.spies.insertText.length, 0);
-  assert.equal(harness.spies.setDraft, 0);
-  assert.equal(harness.spies.submit, 0);
+  assert.equal(claimed.spies.insertText.length, 1);
+  assert.deepEqual(ackCalls(claimed)[0].body, {
+    deliveryId: 'del-claimed', requestId: 'req-claimed', ok: true
+  });
 });
 
-test('exhausted draft-changed retries ack non-ambiguous draft-changed without chip calls or partial text', async () => {
+test('insertText exception is acked as client-error (not draft-changed) without retry loops', async () => {
   const harness = createHarness();
-  harness.state.insertTextImpl = () => false; // CAS conflict on all 8 attempts -> never written
+  harness.state.insertTextImpl = () => { throw new Error('boom during write'); };
+  harness.mountSubscriber();
+  harness.eventSources[0].emit('insert', {
+    requestId: 'req-throw',
+    deliveryId: 'del-throw',
+    text: '@src/a.ts'
+  });
+  const deadline = Date.now() + 1000;
+  while (ackCalls(harness).length === 0 && Date.now() < deadline) {
+    await flush(10);
+  }
+  assert.equal(harness.spies.insertText.length, 1, 'thrown insertText never retried as non-ambiguous');
+  assert.deepEqual(ackCalls(harness)[0].body, {
+    deliveryId: 'del-throw', requestId: 'req-throw', ok: false, reason: 'client-error'
+  });
+});
+
+test('exhausted draft-changed retries ack draft-changed after 8 fresh captureInsertion calls', async () => {
+  const harness = createHarness();
+  harness.state.insertTextImpl = () => false;
+  harness.state.captureSpan = { start: 5, end: 5, draftRev: 3 };
   harness.mountSubscriber({
     input: { draft: 'hello', draftRev: 3, phase: 'plain' }
   });
   harness.eventSources[0].emit('insert', {
     requestId: 'req-cas-fail',
     deliveryId: 'del-cas-fail',
-    text: '@src/a.ts#L4',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '#L4' }
+    text: '@src/a.ts#L4'
   });
   const deadline = Date.now() + 2000;
   while (ackCalls(harness).length === 0 && Date.now() < deadline) {
@@ -513,9 +547,8 @@ test('exhausted draft-changed retries ack non-ambiguous draft-changed without ch
   }
 
   assert.equal(ackCalls(harness).length, 1);
-  assert.equal(harness.spies.addReferences.length, 0);
-  assert.equal(harness.spies.captureInsertion, 0);
   assert.equal(harness.spies.insertText.length, 8, 'draft insert retried 8 times');
+  assert.equal(harness.spies.captureInsertion, 8);
   for (const call of harness.spies.insertText) {
     assert.equal(call.text, ' @src/a.ts#L4 ');
     assert.deepEqual(hostPlain(call.span), { start: 5, end: 5, draftRev: 3 });
@@ -535,15 +568,13 @@ test('duplicate requestId dedupes via processedRequests (acks ok without re-inse
   source.emit('insert', {
     requestId: 'req-dup',
     deliveryId: 'del-dup-1',
-    text: '@D:\\repo\\a.ts',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '' }
+    text: '@src/a.ts'
   });
   await flush();
   source.emit('insert', {
     requestId: 'req-dup',
     deliveryId: 'del-dup-2',
-    text: '@D:\\repo\\a.ts',
-    nativeReference: { mention: '@D:\\repo\\a.ts', label: 'a.ts', lineText: '' }
+    text: '@src/a.ts'
   });
   await flush();
 
@@ -552,59 +583,165 @@ test('duplicate requestId dedupes via processedRequests (acks ok without re-inse
   assert.equal(acks.length, 2);
   assert.deepEqual(acks[1].body, { deliveryId: 'del-dup-2', requestId: 'req-dup', ok: true });
 
-  // Expired message carrying nativeReference -> still ack expired, no insert and no chip.
   source.emit('insert', {
-    requestId: 'req-expired-native',
-    deliveryId: 'del-exp-n',
+    requestId: 'req-expired-1',
+    deliveryId: 'del-exp-1',
     expiresAt: Date.now() - 20,
-    text: '@D:\\repo\\c.ts',
-    nativeReference: { mention: '@D:\\repo\\c.ts', label: 'c.ts', lineText: '' }
+    text: '@src/c.ts'
   });
   await flush();
-  // Expired message without nativeReference -> still expired, no insert.
   source.emit('insert', {
-    requestId: 'req-expired-plain',
-    deliveryId: 'del-exp-p',
+    requestId: 'req-expired-2',
+    deliveryId: 'del-exp-2',
     expiresAt: Date.now() - 20,
-    text: '@D:\\repo\\d.ts'
+    text: '@src/d.ts'
   });
   await flush();
 
-  assert.equal(harness.spies.addReferences.length, 0);
   assert.equal(harness.spies.insertText.length, 1, 'expired messages never inserted');
   const lastTwoAcks = ackCalls(harness).slice(-2).map((c) => c.body);
   assert.deepEqual(lastTwoAcks, [
-    { deliveryId: 'del-exp-n', requestId: 'req-expired-native', ok: false, reason: 'expired' },
-    { deliveryId: 'del-exp-p', requestId: 'req-expired-plain', ok: false, reason: 'expired' }
+    { deliveryId: 'del-exp-1', requestId: 'req-expired-1', ok: false, reason: 'expired' },
+    { deliveryId: 'del-exp-2', requestId: 'req-expired-2', ok: false, reason: 'expired' }
   ]);
 });
 
-test('stale root mismatch refuses with stale-session; same session/root ref-counts shared connection', async () => {
+test('session without summary cwd (empty root) still subscribes and inserts; root changes never reconnect or stale-session', async () => {
   const harness = createHarness();
-  const first = harness.mountSubscriber({ sessionId: 'shared-sess', root: 'D:\\root-one' });
-  // Different root on second mount triggers close and replacement; instead test two mounts with same root:
-  const second = harness.mountSubscriber({ sessionId: 'shared-sess', root: 'd:/ROOT-ONE/' }); // sameRoot case-insensitive
-  assert.equal(harness.eventSources.length, 1, 'sameRoot reuses one EventSource with ref counting');
+  const mounted = harness.mountSubscriber({ sessionId: 'no-cwd-sess', omitSummaryCwd: true, root: '' });
+  assert.equal(harness.eventSources.length, 1, 'EventSource created despite missing summary cwd');
+  const url = new URL(harness.eventSources[0].url);
+  assert.equal(url.searchParams.get('sessionId'), 'no-cwd-sess');
+  assert.equal(url.searchParams.get('root'), '');
+  harness.eventSources[0].emit('hello', { subscriberId: 'sub-no-cwd' });
+  await flush();
+
+  harness.eventSources[0].emit('insert', { requestId: 'req-nocwd-1', deliveryId: 'del-nocwd-1', text: '@a.ts#L1' });
+  await flush();
+  assert.deepEqual(ackCalls(harness).at(-1).body, { deliveryId: 'del-nocwd-1', requestId: 'req-nocwd-1', ok: true });
+
+  mounted.rerender({ root: 'D:\\new-worktree' });
+  assert.equal(harness.eventSources.length, 1, 'no reconnect on root change');
+  assert.equal(harness.eventSources[0].closed, false);
+  harness.eventSources[0].emit('insert', { requestId: 'req-nocwd-2', deliveryId: 'del-nocwd-2', text: '@b.ts#L2' });
+  await flush();
+  assert.deepEqual(ackCalls(harness).at(-1).body, { deliveryId: 'del-nocwd-2', requestId: 'req-nocwd-2', ok: true });
+});
+
+test('same session viewers share one EventSource with ref counting; unmounted viewer is never used', async () => {
+  const harness = createHarness();
+  const callsFirst = [];
+  const callsSecond = [];
+  const makeActions = (sink) => ({
+    captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+    insertText: (text, span) => { sink.push({ text, span }); return true; }
+  });
+  const first = harness.mountSubscriber({ sessionId: 'shared-sess', root: 'D:\\root-one', inputActions: makeActions(callsFirst) });
+  const second = harness.mountSubscriber({ sessionId: 'shared-sess', root: 'D:\\root-two', inputActions: makeActions(callsSecond) });
+  assert.equal(harness.eventSources.length, 1, 'same sessionId shares one EventSource even with differing root hints');
 
   first.unmount();
   assert.equal(harness.eventSources[0].closed, false, 'still open while one ref remains');
+  harness.eventSources[0].emit('insert', { requestId: 'req-v1', deliveryId: 'del-v1', text: '@src/a.ts' });
+  await flush();
+  assert.equal(callsFirst.length, 0, 'unmounted viewer inputActions never used');
+  assert.equal(callsSecond.length, 1, 'remaining live viewer inputActions used');
+  assert.deepEqual(ackCalls(harness).at(-1).body, { deliveryId: 'del-v1', requestId: 'req-v1', ok: true });
+
   second.unmount();
   assert.equal(harness.eventSources[0].closed, true, 'last release closes EventSource');
+});
 
-  // Fresh mount where connection root differs from latest session root:
-  const stale = harness.mountSubscriber({ sessionId: 'stale-sess', root: 'D:\\root-a' });
-  stale.rerender({ root: 'D:\\root-b' }); // useEffect deps include root -> closes old and opens new with root-b
-  // Simulate in-place root mismatch via direct view latest change without effect rerun is not possible via props deps,
-  // so instead test sameRoot case-insensitive matching on fresh connection works and succeeds:
-  stale.rerender({ root: 'd:\\ROOT-B\\' });
-  await flush();
-  harness.eventSources.at(-1).emit('insert', {
-    requestId: 'req-same-root',
-    deliveryId: 'del-same-root',
-    text: '@D:\\root-b\\ok.ts'
+test('presence tracks main-view session across switch/focus without reconnect, and serializes in-flight POSTs', async () => {
+  const deferreds = [];
+  const harness = createHarness({
+    fetchImpl: (url) => {
+      if (!String(url).endsWith(ROUTES.presence)) return Promise.resolve({ ok: true, status: 200 });
+      return new Promise((resolve) => {
+        deferreds.push({ resolve });
+      });
+    }
   });
+  async function drainPresence() {
+    for (let round = 0; round < 6; round++) {
+      const batch = deferreds.splice(0);
+      for (const d of batch) d.resolve({ ok: true, status: 200 });
+      await flush(5);
+      if (deferreds.length === 0) break;
+    }
+  }
+
+  const a = harness.mountSubscriber({ sessionId: 'sess-a', mainView: false });
+  const b = harness.mountSubscriber({ sessionId: 'sess-b', mainView: true });
+  harness.eventSources[0].emit('hello', { subscriberId: 'sub-a' });
+  harness.eventSources[1].emit('hello', { subscriberId: 'sub-b' });
   await flush();
-  assert.equal(ackCalls(harness).at(-1).body.ok, true);
+  assert.ok(presenceCalls(harness).length >= 2, 'hello starts presence reports');
+  await drainPresence();
+  assert.equal(deferreds.length, 0, 'all initial presence requests settled');
+
+  // Window focus while B is main-view: reports ONLY B's subscriberId (not A's).
+  const beforeFocus = presenceCalls(harness).length;
+  harness.emitWindow('focus');
+  await flush();
+  assert.deepEqual(presenceCalls(harness).slice(beforeFocus).map((c) => c.body.subscriberId), ['sub-b']);
+  await drainPresence();
+
+  // Switch main view to A (both connections already open, no window focus change).
+  const beforeSwitch = presenceCalls(harness).length;
+  b.rerender({ mainView: false });
+  a.rerender({ mainView: true });
+  await flush();
+  assert.ok(
+    presenceCalls(harness).slice(beforeSwitch).some((c) => c.body.subscriberId === 'sub-a'),
+    'mainView switch reports existing connection A'
+  );
+  assert.equal(harness.eventSources.length, 2, 'session focus switch does not reconnect EventSource');
+  await drainPresence();
+
+  const afterSwitchBase = presenceCalls(harness).length;
+  harness.emitWindow('focus');
+  await flush();
+  assert.deepEqual(presenceCalls(harness).slice(afterSwitchBase).map((c) => c.body.subscriberId), ['sub-a']);
+  await drainPresence();
+
+  // In-flight serialization: force three focus events quickly -> 1 in-flight + 1 trailing merged POST.
+  const baseCount = presenceCalls(harness).length;
+  harness.emitWindow('focus');
+  harness.emitWindow('focus');
+  harness.emitWindow('focus');
+  await flush(5);
+  assert.equal(presenceCalls(harness).length - baseCount, 1, 'while first POST in flight no concurrent second POST sent');
+  assert.equal(deferreds.length, 1);
+  await drainPresence();
+  assert.equal(presenceCalls(harness).length - baseCount, 2, 'exactly one trailing report after completion');
+  assert.equal(deferreds.length, 0, 'trailing flag consumed, no extra posts');
+});
+
+test('page interaction events report main-view presence and disposeEffects removes listeners', async () => {
+  const harness = createHarness();
+  harness.mountSubscriber({ sessionId: 'sess-interact', mainView: true });
+  harness.eventSources[0].emit('hello', { subscriberId: 'sub-interact' });
+  await flush();
+  const base = presenceCalls(harness).length;
+
+  // focusin reports immediately (new lastActivePresenceAt not yet throttled since mount time > 200ms? force check below)
+  await flush(210); // exceed 200ms interaction throttle window
+  harness.emitDocument('focusin');
+  await flush();
+  assert.equal(presenceCalls(harness).length - base, 1);
+  assert.deepEqual(presenceCalls(harness).at(-1).body, { subscriberId: 'sub-interact' });
+
+  // Immediate pointerdown within 200ms is throttled away.
+  harness.emitDocument('pointerdown');
+  await flush();
+  assert.equal(presenceCalls(harness).length - base, 1, 'interaction presence throttled at 200ms');
+
+  harness.disposeEffects();
+  harness.emitWindow('focus');
+  harness.emitDocument('focusin');
+  await flush();
+  assert.equal(presenceCalls(harness).length - base, 1, 'no presence after effect disposal');
 });
 
 test('SSE error closes source and reconnects manually with 1s..5s capped backoff; unmount cancels retry timer', () => {
