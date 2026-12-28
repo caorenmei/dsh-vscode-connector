@@ -1,6 +1,6 @@
 {
   "name": "@caorenmei/dsh-vscode-connector",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DSH connector for vscode-agent-bridge: receives file and line references over Agent Bridge Protocol and inserts OpenCode-format references into DSH composer.",
   "license": "MIT",
   "type": "module",
@@ -10,7 +10,7 @@
     "url": "https://github.com/caorenmei/dsh-vscode-connector.git"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.1"
   },
   "exports": {
     ".": "./index.js",

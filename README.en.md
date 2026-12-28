@@ -17,7 +17,7 @@ github:caorenmei/dsh-vscode-connector#main
 
 The repository root is the bundle (`dsh.bundle.patch` and `./client` export), so no `&path:` suffix is needed. Pin a commit SHA instead of `#main` to lock a version. Git-sourced bundles do not get a registry update button in DSH: remove and re-add, or install a new commit spec, to update. For local development, pass the absolute path of a local checkout to **Add plugin**.
 
-Requirements: `vscode-agent-bridge` extension enabled in VS Code; DSH matching `engines.dsh: ^0.3.0-rc.4` (verified on `0.3.0-rc.4`); DSH Web GUI served over local HTTP with an authenticated browser session; at least one open main conversation page.
+Requirements: `vscode-agent-bridge` extension enabled in VS Code; DSH matching `engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1` (covers `0.3.0-rc.4` through `0.3.x` and `0.4.0-rc.1` through `0.4.x`); DSH Web GUI served over local HTTP with an authenticated browser session; at least one open main conversation page.
 
 ## Configuration
 

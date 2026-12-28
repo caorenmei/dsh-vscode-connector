@@ -34,7 +34,7 @@ function expandFilesEntry(entry) {
 test('package.json manifest conforms to DSH bundle + client + git install rules', () => {
   const pkg = readJson('package.json');
   assert.equal(pkg.name, '@caorenmei/dsh-vscode-connector');
-  assert.equal(pkg.version, '0.1.2');
+  assert.equal(pkg.version, '0.1.3');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.author, 'caorenmei');
@@ -44,7 +44,7 @@ test('package.json manifest conforms to DSH bundle + client + git install rules'
     type: 'git',
     url: 'https://github.com/caorenmei/dsh-vscode-connector.git'
   });
-  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.4');
+  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.4 || ^0.4.0-rc.1');
 
   assert.equal(pkg.dependencies, undefined, 'zero npm runtime dependencies');
   assert.equal(pkg.peerDependencies, undefined);

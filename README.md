@@ -32,7 +32,7 @@ github:caorenmei/dsh-vscode-connector#main
 ## 前置要求
 
 1. **VS Code 扩展**：已安装并启用 [`vscode-agent-bridge`](https://github.com/caorenmei/vscode-agent-bridge)。旧版基于 `my-vscode-agent-bridge` 监听端口的 VS Code 扩展不兼容，请使用支持统一 Agent Bridge Protocol 的版本。
-2. **DSH 版本**：满足 `engines.dsh: "^0.3.0-rc.4"`（例如本机验证的 `0.3.0-rc.4`）。注意预发布版本必须使用带 `-rc.4` 的版本范围，`^0.3.0` 无法匹配 `0.3.0-rc.4`。
+2. **DSH 版本**：满足 `engines.dsh: "^0.3.0-rc.4 || ^0.4.0-rc.1"`（覆盖 `0.3.0-rc.4` 至 `0.3.x`，以及 `0.4.0-rc.1` 至 `0.4.x`）。注意预发布版本必须使用带 `-rc.x` 的版本范围，`^0.3.0` 无法匹配 `0.3.0-rc.4`，`^0.4.0` 无法匹配 `0.4.0-rc.1`。
 3. **Web GUI 形态**：DSH 通过**本机 HTTP** 提供 Web GUI（例如 `http://127.0.0.1:58122`），且浏览器已经登录（内部路由使用 `auth: 'required'` 的登录 Cookie 与同源校验）。不支持 `file://` Electron 壳。
 4. **主对话页面**：至少打开一个 DSH 主对话页面（带输入框）。
 
