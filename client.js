@@ -163,11 +163,11 @@ window.__ModuleLoader__.load({
         }
         // captureInsertion returns live detect-coordinate offsets and live draftRev.
         // Never derive offsets from input.draft (which expands reference text).
-        const separator = span.start > 0 ? ' ' : '';
         const targetSpan = { start: span.start, end: span.end, draftRev: span.draftRev };
         // insertText itself guards live phase and draftRev; let exceptions reach
         // the queue's ambiguous client-error handler instead of acking draft-changed.
-        if (inputActions.insertText(separator + text + ' ', targetSpan)) {
+        // Never add a leading space: always write the reference verbatim plus one trailing space.
+        if (inputActions.insertText(text + ' ', targetSpan)) {
           return { ok: true };
         }
         lastReason = 'draft-changed';

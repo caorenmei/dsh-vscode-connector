@@ -71,7 +71,7 @@ github:caorenmei/dsh-vscode-connector#main
 - **同工作区 → OpenCode 相对路径字符串**：当接收会话的有效工作目录与 VS Code 工作区目录（`workspaceFolder`）一致时，插入上游 `opencodeText` 原样字符串：无选区 `@src/a.ts`、单行 `@src/a.ts#L12`、多行 `@src/a.ts#L12-30`。
 - **跨工作区 → 完整路径字符串**：两者不一致时（包括会话目录是 VS Code 工作区的子目录、会话在 worktree 而 VS Code 在主仓、或会话工作目录无法确定），插入 `` `@完整路径` `` 加同样的行号后缀，例如 `@D:\repo\src\a.ts#L12-30`。含空格也不加引号，只写普通字符。
 - **会话有效工作目录与相等判定**：Host 通过 `workingDirectory` 服务读取会话提交后的有效工作目录（支持 worktree 移动，优先于不变的 `header.cwd` 和浏览器上报的初始 `root`）。比较前统一 `\`→`/`、转小写、去末尾多余 `/`，要求与 `workspaceFolder` **完全相等**（不是目录包含）。
-- **插入位置与空格**：只调用 `inputActions.insertText` 写字符串，用 `captureInsertion()` 返回的实时坐标与 `draftRev` 做版本保护。插入位置不在文档开头（`span.start > 0`）时补一个前置空格避免粘连，引用后固定补一个尾随空格。输入框处于 `claimed`（命令参数输入）时也允许插入，仅提交冻结阶段（`adjudicating`/`submitting`/`sending`）回 `busy`。
+- **插入位置与空格**：只调用 `inputActions.insertText` 写字符串，用 `captureInsertion()` 返回的实时坐标与 `draftRev` 做版本保护。写入内容始终是引用原文后追加一个空格，**前面不加空格**（无论草稿是否已有内容、光标在何处）；路径内部的空格保持原样。输入框处于 `claimed`（命令参数输入）时也允许插入，仅提交冻结阶段（`adjudicating`/`submitting`/`sending`）回 `busy`。
 - `opencodeText` 缺失或全为空白时不写入任何内容，回非歧义失败 `refused`（不直接拿 `text` 顶替）。剪贴板兜底由 VS Code 扩展负责（始终是 `@相对路径#L...` 加尾随空格）。
 
 **多订阅者选择**：不按工作目录过滤文件（`workspacePolicy: "any"`）。同一 Host 内多个会话/窗口同时在线时，优先投递给最近上报 `presence` 的订阅者（Host 按单调序号记录上报先后，同毫秒也保证最后上报者第一）；浏览器在主视图会话挂载/切换、窗口聚焦、页面可见、页面内点击或聚焦输入时上报主视图会话的 `presence`，且即使会话没有初始 `cwd` 也会正常订阅。若收到明确未写入的非歧义失败（如 `busy`、`draft-changed`、`refused`），在剩余预算内尝试下一个候选输入框（并按下一个会话的工作区重新计算字符串）；若为歧义失败（如 `timeout`、`connection-lost`、`client-error`），立即停止以避免重复插入，绝不跨 Agent 改发给 OpenCode。

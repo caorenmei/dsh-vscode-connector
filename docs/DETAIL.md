@@ -19,7 +19,7 @@
 - **同工作区 → OpenCode 相对字符串**：当接收会话的有效工作目录与文件所属 VS Code 工作区目录（`workspaceFolder`）一致时，插入 `opencodeText` 原样字符串：无选区如 `@src/a.ts`、单行如 `@src/a.ts#L12`、多行如 `@src/a.ts#L12-30`。
 - **跨工作区 → 完整路径字符串**：两者不一致时（包括会话目录位于 `workspaceFolder` 子目录、会话工作目录已移到 worktree 而 VS Code 工作区是主仓、或会话工作目录无法确定），插入 `@` 加完整文件路径再加相同行号后缀，例如 `@D:\my repo\src\a.ts#L12-30`。路径原样使用，含空格也不加引号或反引号。
 - **会话有效工作目录与判定规则**：Host 用 `workingDirectory` 服务读取会话提交后的工作目录（相对路径解析的真实基准，支持 worktree 移动），不可用时回退 `session.header.cwd`，再回退浏览器订阅连接时的 `root`（订阅者没有 `cwd` 也会正常连接订阅）。比较前把 `\` 换成 `/`、转小写、去掉末尾多余 `/`，要求与 `workspaceFolder` **完全相等**而非目录包含。每个候选会话独立计算插入字符串（含内部重试下一个候选时），缓存只在单次投递内有效。
-- **插入位置、空格与可用阶段**：每次尝试调用 `inputActions.captureInsertion()` 取实时坐标与 `draftRev`，再用 `inputActions.insertText` 写入纯字符串并保护 `draftRev`。插入点不在文档开头（`span.start` 大于 0）时补一个前置空格避免粘连，字符串末尾固定补一个空格。`claimed` 阶段允许插入，仅 `adjudicating`/`submitting`/`sending` 冻结阶段返回非歧义 `busy`。同一输入框的多次投递串行执行。
+- **插入位置、空格与可用阶段**：每次尝试调用 `inputActions.captureInsertion()` 取实时坐标与 `draftRev`，再用 `inputActions.insertText` 写入纯字符串并保护 `draftRev`。写入内容始终是引用原文加一个尾随空格：**正文前不加空格**（无论草稿是否已有内容、光标位置如何），路径内部的空格保持原样。`claimed` 阶段允许插入，仅 `adjudicating`/`submitting`/`sending` 冻结阶段返回非歧义 `busy`。同一输入框的多次投递串行执行。
 - **无效 `opencodeText` 不回退**：若 `opencodeText` 缺失、不是字符串或全为空白，插件不写入任何内容并返回 `{ ok: false, reason: 'refused', ambiguous: false }`，绝不退回插入 `text` 或 `filePath`。
 - **剪贴板兜底**：VS Code 扩展写入系统剪贴板的字符串始终是 OpenCode 标准格式 `@相对路径#L...`（加尾随空格），与所选目标无关；当 DSH 无可用订阅、正忙或连接失败时，由 VS Code 扩展负责剪贴板回退。
 

@@ -439,12 +439,12 @@ test('insert uses captureInsertion detect span and live draftRev instead of draf
   await flush();
 
   assert.equal(harness.spies.insertText.length, 1);
-  assert.equal(harness.spies.insertText[0].text, ' @src/a.ts#L2 ', 'span.start 4 > 0 adds one leading separator');
+  assert.equal(harness.spies.insertText[0].text, '@src/a.ts#L2 ', 'no leading space even when span.start > 0; one trailing space');
   assert.deepEqual(hostPlain(harness.spies.insertText[0].span), { start: 4, end: 4, draftRev: 9 });
   assert.deepEqual(ackCalls(harness)[0].body, { deliveryId: 'del-coords', requestId: 'req-coords', ok: true });
 });
 
-test('span.start 0 inserts no leading space and retries with fresh captureInsertion spans', async () => {
+test('insert never adds a leading space (span.start 0 or > 0) and retries with fresh captureInsertion spans', async () => {
   const harness = createHarness();
   const revs = [2, 3, 4];
   let capIndex = 0;
@@ -550,7 +550,9 @@ test('exhausted draft-changed retries ack draft-changed after 8 fresh captureIns
   assert.equal(harness.spies.insertText.length, 8, 'draft insert retried 8 times');
   assert.equal(harness.spies.captureInsertion, 8);
   for (const call of harness.spies.insertText) {
-    assert.equal(call.text, ' @src/a.ts#L4 ');
+    assert.equal(call.text, '@src/a.ts#L4 ');
+    assert.equal(call.text.startsWith(' '), false);
+    assert.equal(call.text.endsWith(' '), true);
     assert.deepEqual(hostPlain(call.span), { start: 5, end: 5, draftRev: 3 });
   }
   assert.deepEqual(ackCalls(harness)[0].body, {
